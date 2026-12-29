@@ -1,8 +1,8 @@
 //! JSON-RPC 2.0 as ACP frames it: one JSON object per line, both ways, over
 //! any byte streams (an agent process's stdio, or an in-process pipe for
-//! Kuana's own agent and the tests). A reader thread hands responses to
-//! whoever waits for them and everything else (requests, notifications) to
-//! the receiver; a writer thread sends in order.
+//! tests). A reader thread hands responses to whoever waits for them and
+//! everything else (requests, notifications) to the receiver; a writer thread
+//! sends in order.
 
 use std::{
     collections::HashMap,

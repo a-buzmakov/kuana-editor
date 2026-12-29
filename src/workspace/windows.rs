@@ -38,6 +38,7 @@ pub fn open_window(
         // bar's height, tabs in the top row included, so they couldn't be
         // dragged; Kuana's free chrome moves it instead (`window_drag_area`).
         is_movable: !cfg!(target_os = "macos"),
+        window_background: WindowBackgroundAppearance::Blurred,
         window_decorations: crate::window_frame::decorations(),
         ..Default::default()
     };
@@ -56,7 +57,6 @@ pub fn open_window(
         window
             .update(cx, |ws, window, cx| {
                 setup(ws, window, cx);
-                ws.window_ready(window, cx);
             })
             .ok();
         Some(window)

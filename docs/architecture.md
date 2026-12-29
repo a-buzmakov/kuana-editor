@@ -14,7 +14,7 @@ The conventions to follow when changing the code (offsets, background work, sett
 bindings, colors, icons) are in the [contributing guide](../CONTRIBUTING.md).
 
 - `src/main.rs` — app setup: fonts, theme, keymap, menus, windows, command-line paths
-- `src/workspace.rs` — window chrome: title bar, activity bar, file tree, panes and tabs, problems, status bar,
+- `src/workspace.rs` — window chrome: title bar, activity bar, file tree, panes and tabs, the Problems dock under the sidebar, status bar,
   modals and file operations
 - `src/workspace/opening.rs` — opening a file in a tab: found and read off the main thread, tabs
   in the order asked for; what's to happen in the tab (a jump, a selection) is handed over with
@@ -35,8 +35,8 @@ bindings, colors, icons) are in the [contributing guide](../CONTRIBUTING.md).
 - `src/acp.rs`, `src/acp/` — the Agent Client Protocol's client side: talking to an agent, the
   ACP registry and installing agents
 - `src/agents.rs`, `src/agents/`, `src/workspace/agents.rs` — agent sessions: a session and its
-  transcript, checkpoints, worktrees, saved history, Kuana's own agent, MCP servers, the session
-  tab and the Agents view, and the workspace's side (files read and written for agents)
+  transcript, checkpoints, worktrees, saved history, MCP servers, the session tab and the Agents
+  view, and the workspace's side (files read and written for agents)
 - `src/workspace/inline_assist.rs`, `src/workspace/commit_draft.rs` — Inline Assist and AI-written
   commit messages
 - `src/agent_ide.rs`, `src/claude_ide.rs`, `src/gemini_ide.rs` — the connections Claude Code (`/ide`)
@@ -55,7 +55,7 @@ bindings, colors, icons) are in the [contributing guide](../CONTRIBUTING.md).
 - `src/search.rs`, `src/find_bar.rs`, `src/project_search.rs` — in-file and project search
 - `src/picker.rs` — Search Everywhere, Go to File, Recent Files, Recent Projects, Find Action,
   File Structure, Go to Line
-- `src/terminal.rs` — the integrated terminal; `src/terminal/remote_pty.rs` is a remote project's shell
+- `src/terminal.rs` — the integrated terminal, a pane tab (`PaneItem::Terminal`); `src/terminal/remote_pty.rs` is a remote project's shell
 - `crates/kuana-core/src/fs.rs`, `exec.rs` — files and programs, sent to a remote machine when
   their path is under its mount (`/kuana-remote/<host>/…`); project-side code uses these instead
   of `std::fs` and `std::process`
@@ -74,13 +74,15 @@ bindings, colors, icons) are in the [contributing guide](../CONTRIBUTING.md).
   versions under `<config>/local_history/`, listed with a diff and Restore
 - `src/keymap.rs` — JetBrains-style key bindings
 - `src/git.rs`, `src/git_panel.rs`, `src/diff_view.rs`, `src/git_log.rs`, `src/push_dialog.rs`,
-  `src/branch_picker.rs`, `src/clone_dialog.rs` — Git backend and UI
+  `src/branch_picker.rs`, `src/clone_dialog.rs` — Git backend and UI (the Git Log is an
+  editor-area tab, a `PaneItem` that can be split, dragged and restored)
 - `src/conflict.rs`, `src/conflict/entries.rs`, `src/editor/conflict.rs`,
   `src/workspace/conflicts.rs`, `src/ai/conflicts.rs` — merge conflict markers, combining simple
   conflicts, and the ways through the conflicted files
 - `src/workspace/pane.rs`, `src/workspace/pane_tree.rs` — a pane (its tabs and their strip) and
   the tree of rows and columns the panes divide the editor area into
-- `src/pane_item.rs` — what a pane's tab can show: an editor, an image or a Markdown preview
+- `src/pane_item.rs` — what a pane's tab can show: an editor, an image, a Markdown preview, a diff,
+  a multibuffer, an agent session, the Git Log or a terminal
 - `src/preview.rs`, `src/image_view.rs` — image files and their tab
 - `src/markdown_preview.rs`, `src/markdown_preview/view.rs` — the Markdown preview and its tab
 - `src/settings.rs`, `src/editorconfig.rs`, `src/preferences.rs`, `src/preferences/` —

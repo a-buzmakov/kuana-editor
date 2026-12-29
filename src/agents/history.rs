@@ -63,10 +63,14 @@ pub fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// The removed built-in agent's sessions can't run here.
+pub(super) const RETIRED_AGENT: &str = "kuana";
+
 /// Every saved session's summary, newest first.
 pub fn index() -> Vec<Summary> {
     let Some(path) = dir().map(|d| d.join("index.json")) else { return Vec::new() };
     let mut list: Vec<Summary> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    list.retain(|s| s.agent != RETIRED_AGENT);
     list.sort_by_key(|s| std::cmp::Reverse(s.updated));
     list
 }
@@ -97,10 +101,6 @@ pub fn load(id: &str) -> Option<Saved> {
 }
 
 pub fn delete(id: &str) -> std::io::Result<()> {
-    // What Kuana's own agent kept of it goes too.
-    if let Some(acp) = load(id).and_then(|s| s.acp_session) {
-        super::kuana_agent::forget(&acp);
-    }
     let mut deleted = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     deleted.push(id.to_string());
     if let Some(path) = file(id) {
@@ -131,8 +131,8 @@ mod tests {
     fn sessions_save_list_load_and_delete() {
         let summary = |id: &str, updated| Summary {
             id: id.into(),
-            agent: "kuana".into(),
-            agent_name: "Kuana Agent".into(),
+            agent: "codex-acp".into(),
+            agent_name: "Codex".into(),
             cwd: "/p".into(),
             title: "Fix the build".into(),
             created: 1,
@@ -153,6 +153,13 @@ mod tests {
         delete("history-test-b").unwrap();
         assert!(load("history-test-a").is_none());
         assert!(index().iter().all(|s| !s.id.starts_with("history-test")));
+
+        let mut retired = summary("history-test-retired", 30);
+        retired.agent = RETIRED_AGENT.into();
+        retired.agent_name = "Retired Agent".into();
+        save(&Saved { summary: retired, acp_session: None, transcript: Transcript::default(), checkpoints: Default::default() }).unwrap();
+        assert!(index().iter().all(|s| s.id != "history-test-retired"));
+        delete("history-test-retired").unwrap();
     }
 
     #[test]

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, FocusHandle, Focusable, IntoElement, Render, Task, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, actions, div, img, point, prelude::*, px, size,
+    WindowBackgroundAppearance, WindowBounds, WindowOptions, actions, div, img, point, prelude::*, px, size,
 };
 
 use crate::{
@@ -44,6 +44,7 @@ pub fn open(cx: &mut App) {
         is_resizable: false,
         is_minimizable: false,
         app_id: Some("dev.kuana.editor".into()),
+        window_background: WindowBackgroundAppearance::Blurred,
         ..Default::default()
     };
     let opened = cx.open_window(options, |window, cx| {

@@ -1,47 +1,132 @@
-//! Terminal tabs and groups in the bottom panel.
+//! Terminal tabs in panes: opening, showing, hiding, and what their shells report.
 
 use super::*;
 
 impl Workspace {
     // ---- Terminal -------------------------------------------------------------------
 
-    /// ⌥F12: opens the terminal, focuses it, or (when focused) hides it.
+    /// Whether the active item is a terminal (the activity bar's lit state).
+    pub(super) fn shows_terminal(&self, cx: &App) -> bool {
+        matches!(self.active_item(cx), Some(PaneItem::Terminal(_)))
+    }
+
+    /// ⌥F12: shows and focuses a terminal, or switches a shown terminal
+    /// away to another tab in its pane.
     pub(super) fn toggle_terminal(&mut self, _: &ToggleTerminal, window: &mut Window, cx: &mut Context<Self>) {
-        let focused = self.all_terminals(cx).iter().any(|t| t.focus_handle(cx).contains_focused(window, cx));
-        self.set_terminal_shown(!(self.shows(BottomPanel::Terminal) && focused), window, cx);
+        if self.shows_terminal(cx) {
+            self.hide_terminal(window, cx);
+        } else {
+            self.show_terminal(window, cx);
+        }
     }
 
-    /// Shows the terminal panel (focused, its shells started) or hides it.
-    /// The title bar's button calls this directly: lit, it hides the panel,
-    /// even while the editor has focus.
+    /// Shows the terminal (the active one, else one in this pane, else any,
+    /// else a new one) or switches the current terminal tab away.
     pub(super) fn set_terminal_shown(&mut self, show: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !show {
-            self.hide_bottom(BottomPanel::Terminal);
-            self.focus_active(window, cx);
+        if show {
+            self.show_terminal(window, cx);
         } else {
-            self.bottom = Some(BottomPanel::Terminal);
-            if self.terminals.read(cx).is_empty() && !self.restore_terminals(window, cx) {
-                self.new_terminal(&NewTerminal, window, cx);
-            } else {
-                self.focus_terminal(window, cx);
-            }
+            self.hide_terminal(window, cx);
         }
-        self.save_state(cx);
-        self.schedule_session_save(cx);
+    }
+
+    /// Focuses the active terminal, else a terminal tab in the active pane,
+    /// else a terminal tab in any pane, else starts a new one.
+    fn show_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(terminal) = self.active_terminal(cx) {
+            window.focus(&terminal.focus_handle(cx), cx);
+            cx.notify();
+            return;
+        }
+        let in_active = self.active_pane.read(cx).tabs().iter().find_map(|item| item.terminal().cloned());
+        if let Some(terminal) = in_active.or_else(|| self.all_terminals(cx).into_iter().next()) {
+            self.activate_terminal(&terminal, window, cx);
+            cx.notify();
+            return;
+        }
+        self.new_terminal(&NewTerminal, window, cx);
+    }
+
+    /// Switches the current terminal tab to another tab in its pane. A
+    /// terminal alone in its pane stays: hiding it would close the pane.
+    fn hide_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.shows_terminal(cx) {
+            return;
+        }
+        let pane = self.active_pane.clone();
+        let ix = pane.read(cx).active_ix();
+        let tabs = pane.read(cx).tabs();
+        // The nearest tab before it that isn't a terminal, else the first after.
+        let target = (0..ix).rev().find(|&i| !matches!(tabs[i], PaneItem::Terminal(_)))
+            .or_else(|| (ix + 1..tabs.len()).find(|&i| !matches!(tabs[i], PaneItem::Terminal(_))));
+        if let Some(target) = target {
+            self.activate_in(&pane, target, window, cx);
+        }
         cx.notify();
     }
 
-    /// Git log in the bottom panel (⌘9 / Alt+9); again hides it.
-    pub(super) fn toggle_git_log(&mut self, _: &ToggleGitLog, window: &mut Window, cx: &mut Context<Self>) {
-        if self.shows(BottomPanel::GitLog) {
-            self.hide_bottom(BottomPanel::GitLog);
-            self.focus_active(window, cx);
-        } else {
-            self.git_log.update(cx, |l, cx| l.show_path(None, cx));
-            self.open_git_log(window, cx);
+    /// Every Git Log tab, in pane order.
+    pub(super) fn git_logs(&self, cx: &App) -> Vec<Entity<GitLog>> {
+        self.items(cx).into_iter().filter_map(|item| item.git_log().cloned()).collect()
+    }
+
+    /// Re-reads every open Git Log tab after commits, fetches and checkouts.
+    pub(super) fn reload_git_logs(&mut self, cx: &mut Context<Self>) {
+        for log in self.git_logs(cx) {
+            log.update(cx, |l, cx| l.reload(cx));
         }
-        self.save_state(cx);
-        cx.notify();
+    }
+
+    /// An open Git Log tab to bring forward: the active one, else one in the
+    /// active pane, else the first open.
+    fn existing_git_log(&self, cx: &App) -> Option<Entity<GitLog>> {
+        if let Some(PaneItem::GitLog(log)) = self.active_item(cx) {
+            return Some(log);
+        }
+        self.active_pane
+            .read(cx)
+            .tabs()
+            .iter()
+            .find_map(|item| item.git_log().cloned())
+            .or_else(|| self.git_logs(cx).into_iter().next())
+    }
+
+    /// A new Git Log tab: the workspace hears its menu, diff and close.
+    pub(super) fn add_git_log_tab(&mut self, log: &Entity<GitLog>, window: &mut Window, cx: &mut Context<Self>) {
+        let subscription = cx.subscribe_in(log, window, |ws, log, event: &GitLogEvent, window, cx| match event {
+            GitLogEvent::OpenDiff(source) => {
+                ws.show_diff(source.clone(), window, cx);
+            }
+            GitLogEvent::Menu { entry, position } => ws.open_commit_menu(entry.clone(), *position, window, cx),
+            GitLogEvent::Close => ws.remove_item(&PaneItem::GitLog(log.clone()), window, cx),
+        });
+        // Dropped with the tab (see `remove_item`).
+        self.tab_subscriptions.insert(log.entity_id(), vec![subscription]);
+    }
+
+    /// Git Log as a tab (⌘9 / Alt+9): closes the active one, else brings an
+    /// open one forward (whole log), else opens one.
+    pub(super) fn toggle_git_log(&mut self, _: &ToggleGitLog, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(PaneItem::GitLog(log)) = self.active_item(cx) {
+            self.close_item(&PaneItem::GitLog(log), window, cx);
+            return;
+        }
+        if let Some(log) = self.existing_git_log(cx) {
+            let repo = self.repo(cx);
+            log.update(cx, |l, cx| {
+                let repo_changed = l.set_repo(repo, cx);
+                let path_changed = l.show_path(None, cx);
+                if !repo_changed && !path_changed {
+                    l.reload(cx);
+                }
+            });
+            self.activate_item(&PaneItem::GitLog(log.clone()), window, cx);
+            log.update(cx, |l, cx| l.focus_filter(window, cx));
+            self.schedule_session_save(cx);
+            cx.notify();
+            return;
+        }
+        self.open_git_log(window, cx);
     }
 
     /// The active file's commits (Git → Show History).
@@ -57,11 +142,29 @@ impl Workspace {
         self.show_history_of(rel, window, cx);
     }
 
-    /// The commits touching `rel` (repository-relative) in the Git log.
+    /// The commits touching `rel` (repository-relative) in a Git Log tab.
     pub(super) fn show_history_of(&mut self, rel: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.git_log.update(cx, |l, cx| l.show_path(Some(rel), cx));
-        self.open_git_log(window, cx);
-        self.save_state(cx);
+        let repo = self.repo(cx);
+        if let Some(log) = self.existing_git_log(cx) {
+            log.update(cx, |l, cx| {
+                let repo_changed = l.set_repo(repo, cx);
+                let path_changed = l.show_path(Some(rel), cx);
+                if !repo_changed && !path_changed {
+                    l.reload(cx);
+                }
+            });
+            self.activate_item(&PaneItem::GitLog(log.clone()), window, cx);
+            log.update(cx, |l, cx| l.focus_filter(window, cx));
+        } else {
+            if repo.is_none() {
+                self.toast(ToastKind::Info, "Not a Git repository", None, cx);
+                return;
+            }
+            let log = cx.new(|cx| GitLog::for_tab(repo, Some(rel), cx));
+            self.add_tab(PaneItem::GitLog(log.clone()), window, cx);
+            log.update(cx, |l, cx| l.focus_filter(window, cx));
+        }
+        self.schedule_session_save(cx);
         cx.notify();
     }
 
@@ -70,85 +173,46 @@ impl Workspace {
             self.toast(ToastKind::Info, "Not a Git repository", None, cx);
             return;
         }
-        self.bottom = Some(BottomPanel::GitLog);
-        self.git_log.update(cx, |l, cx| l.reload(cx));
-        self.git_log.update(cx, |l, cx| l.focus_filter(window, cx));
-    }
-
-    pub(super) fn render_git_log_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::get(cx).clone();
-        area(&theme)
-            .h(self.shown_panel_height())
-            .flex_shrink_0()
-            .child(cached(&self.git_log))
-            .child(self.resize_handle(Edge::Problems, cx))
-    }
-
-    /// After `open_window`'s setup: start the shell for a terminal panel that
-    /// was open last time, now that the project (its folder) is known.
-    pub(super) fn window_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.start_terminal_panel(window, cx);
-    }
-
-    /// Starts the shells of a terminal panel that shows without any (it was
-    /// open last time): the project's saved ones, else a new one.
-    pub(super) fn start_terminal_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.shows(BottomPanel::Terminal) || !self.terminals.read(cx).is_empty() {
-            return;
-        }
-        let focused = self.active_editor(cx);
-        if !self.restore_terminals(window, cx) {
-            self.new_terminal(&NewTerminal, window, cx);
-        }
-        // Keep the editor focused, as it was before quitting.
-        if let Some(editor) = focused {
-            window.focus(&editor.focus_handle(cx), cx);
-        }
-    }
-
-    /// Reopens the project's shells from last time, in their groups, folders
-    /// and with their names. False when there were none to open.
-    pub(super) fn restore_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.terminals.read(cx).is_empty() {
-            return false;
-        }
-        let Some(layout) = self.terminals.update(cx, |p, _| p.take_saved()) else { return false };
-        let fallback = self.terminal_cwd(cx);
-        for (group, saved) in layout.groups.into_iter().enumerate() {
-            for tab in saved.tabs {
-                let cwd = tab.cwd.filter(|d| d.is_dir_on_host()).unwrap_or_else(|| fallback.clone());
-                // Into this group, which the first shell creates.
-                self.open_terminal(cwd, None, TerminalPlace::Tab { group, ix: None }, false, window, cx);
-                if let Some(name) = tab.name
-                    && let Some(terminal) = self.terminals.read(cx).tabs(group).last().cloned()
-                {
-                    terminal.update(cx, |t, cx| t.set_custom_title(Some(name), cx));
+        let repo = self.repo(cx);
+        if let Some(log) = self.existing_git_log(cx) {
+            log.update(cx, |l, cx| {
+                let repo_changed = l.set_repo(repo, cx);
+                let path_changed = l.show_path(None, cx);
+                if !repo_changed && !path_changed {
+                    l.reload(cx);
                 }
-            }
-            self.terminals.update(cx, |p, _| p.set_group_active(group, saved.active));
+            });
+            self.activate_item(&PaneItem::GitLog(log.clone()), window, cx);
+            log.update(cx, |l, cx| l.focus_filter(window, cx));
+        } else {
+            let log = cx.new(|cx| GitLog::for_tab(repo, None, cx));
+            self.add_tab(PaneItem::GitLog(log.clone()), window, cx);
+            log.update(cx, |l, cx| l.focus_filter(window, cx));
         }
-        self.terminals.update(cx, |p, _| p.set_active_group(layout.active));
-        !self.terminals.read(cx).is_empty()
+        self.schedule_session_save(cx);
+        cx.notify();
     }
 
-    pub(super) fn focus_terminal(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(terminal) = self.active_terminal(cx) {
-            window.focus(&terminal.focus_handle(cx), cx);
-        }
-    }
-
-    /// The current tab of the current group.
+    /// The active pane's current tab, if it's a terminal.
     pub(super) fn active_terminal(&self, cx: &App) -> Option<Entity<TerminalView>> {
-        self.terminals.read(cx).active_terminal().cloned()
+        self.active_item(cx)?.terminal().cloned()
     }
 
+    /// Every terminal tab, in pane order.
     pub(super) fn all_terminals(&self, cx: &App) -> Vec<Entity<TerminalView>> {
-        self.terminals.read(cx).all_terminals().cloned().collect()
+        self.items(cx).into_iter().filter_map(|item| item.terminal().cloned()).collect()
     }
 
-    /// (group, tab) of a terminal.
-    pub(super) fn terminal_position(&self, terminal: &Entity<TerminalView>, cx: &App) -> Option<(usize, usize)> {
-        self.terminals.read(cx).position(terminal)
+    /// The pane holding a terminal and its tab index there.
+    pub(super) fn terminal_position(&self, terminal: &Entity<TerminalView>, cx: &App) -> Option<(Entity<Pane>, usize)> {
+        self.locate(terminal.entity_id(), cx)
+    }
+
+    /// Shows a terminal's tab in its pane and focuses it.
+    pub(super) fn activate_terminal(&mut self, terminal: &Entity<TerminalView>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((pane, ix)) = self.locate(terminal.entity_id(), cx) {
+            self.activate_in(&pane, ix, window, cx);
+        }
     }
 
     /// Where a new shell starts: the current file's project folder (else the
@@ -160,19 +224,48 @@ impl Workspace {
             .unwrap_or_else(|| PathBuf::from("/"))
     }
 
-    /// Starts a shell in a new tab of the current group.
+    /// Starts a shell in a new tab of the active pane, after its current
+    /// tab, and focuses it.
     pub(super) fn new_terminal(&mut self, _: &NewTerminal, window: &mut Window, cx: &mut Context<Self>) {
-        // The project's shells from last time come back first.
-        self.restore_terminals(window, cx);
-        let cwd = self.terminal_cwd(cx);
-        let group = self.terminals.read(cx).active_group();
-        self.open_terminal(cwd, None, TerminalPlace::Tab { group, ix: None }, true, window, cx);
+        let pane = self.active_pane.clone();
+        self.new_terminal_in_pane(&pane, window, cx);
     }
 
-    /// Makes a tab current, and its group the one with the keyboard.
-    pub(super) fn activate_terminal(&mut self, group: usize, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.terminals.update(cx, |p, cx| p.activate(group, ix, window, cx));
+    /// Starts a shell in a new tab of `pane` and focuses it.
+    pub(super) fn new_terminal_in_pane(&mut self, pane: &Entity<Pane>, window: &mut Window, cx: &mut Context<Self>) {
+        let cwd = self.terminal_cwd(cx);
+        let terminal = TerminalView::create(cwd, None, cx);
+        let ix = self.insert_tab_in_pane(pane, PaneItem::Terminal(terminal), false, None, window, cx);
+        self.activate_in(pane, ix, window, cx);
         cx.notify();
+    }
+
+    /// A terminal tab: the workspace hears its title, shell, links and menu.
+    pub(super) fn add_terminal_tab(&mut self, terminal: &Entity<TerminalView>, window: &mut Window, cx: &mut Context<Self>) {
+        let subscription = cx.subscribe_in(terminal, window, |ws, terminal, event: &TerminalEvent, window, cx| match event {
+            TerminalEvent::TitleChanged => {
+                ws.schedule_session_save(cx);
+                cx.notify();
+            }
+            TerminalEvent::Exited if terminal.read(cx).run().is_some() => {
+                // A Run tab stays open, showing how its program went.
+                ws.collect_run_problems(terminal, cx);
+                ws.update_running(cx);
+                cx.notify();
+            }
+            TerminalEvent::Exited => ws.remove_item(&PaneItem::Terminal(terminal.clone()), window, cx),
+            TerminalEvent::Failed(error) => ws.terminal_failed(terminal, error.clone(), window, cx),
+            TerminalEvent::OpenFile { path, line, column } => ws.open_at(path.clone(), *line, *column, window, cx),
+            TerminalEvent::ContextMenu(position) => ws.open_terminal_menu(terminal.clone(), *position, window, cx),
+        });
+        // Dropped with the tab (see `remove_item`).
+        self.tab_subscriptions.insert(terminal.entity_id(), vec![subscription]);
+    }
+
+    /// A terminal's shell couldn't start: its tab goes, with a message.
+    pub(super) fn terminal_failed(&mut self, terminal: &Entity<TerminalView>, error: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.remove_item(&PaneItem::Terminal(terminal.clone()), window, cx);
+        self.toast(ToastKind::Error, "Couldn't start the terminal", Some(error), cx);
     }
 
     /// A Run tab finished: what its output reports goes to Problems (a run
@@ -329,46 +422,5 @@ impl Workspace {
             .ok();
         })
         .detach();
-    }
-
-    /// Adds a terminal where `place` says. A Run tab stays open when its
-    /// program ends, showing how it went. Its shell starts in the background
-    /// (`TerminalPanelEvent::Failed` if it can't).
-    pub(super) fn open_terminal(
-        &mut self,
-        cwd: PathBuf,
-        run: Option<RunTarget>,
-        place: TerminalPlace,
-        focus: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let terminal = TerminalView::create(cwd, run, cx);
-        self.terminals.update(cx, |p, cx| p.add(terminal, place, cx));
-        self.bottom = Some(BottomPanel::Terminal);
-        if focus {
-            self.focus_terminal(window, cx);
-        }
-        self.save_state(cx);
-        self.schedule_session_save(cx);
-        cx.notify();
-    }
-
-    /// A terminal's shell couldn't start: its tab goes, with a message.
-    pub(super) fn terminal_failed(&mut self, terminal: &Entity<TerminalView>, error: String, window: &mut Window, cx: &mut Context<Self>) {
-        // Closing the last one hides the panel, so it doesn't start another.
-        self.remove_terminal(terminal, window, cx);
-        self.toast(ToastKind::Error, "Couldn't start the terminal", Some(error), cx);
-    }
-
-    /// The terminal panel in the bottom area, as tall as it is, with its grab edge.
-    pub(super) fn render_terminal_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .relative()
-            .flex()
-            .h(self.shown_panel_height())
-            .flex_shrink_0()
-            .child(cached(&self.terminals))
-            .child(self.resize_handle(Edge::Problems, cx))
     }
 }

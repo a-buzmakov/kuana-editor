@@ -166,29 +166,72 @@ impl GitLog {
         }
     }
 
-    pub fn set_repo(&mut self, repo: Option<PathBuf>, cx: &mut Context<Self>) {
-        if self.repo != repo {
-            self.repo = repo;
-            self.path = None;
-            // Everything indexing the old repository's commits goes with them:
-            // `visible` left behind would index an empty `entries` when drawn.
-            self.entries = Arc::new(Vec::new());
-            self.graph = Arc::new(Vec::new());
-            self.selected = None;
-            self.details = None;
-            self.details_task = None;
-            self.apply_filter(cx);
-            self.reload(cx);
+    fn configured(repo: Option<PathBuf>, path: Option<String>, all_branches: bool, cx: &mut Context<Self>) -> Self {
+        let mut this = Self::new(cx);
+        this.repo = repo;
+        this.path = path;
+        this.all_branches = all_branches;
+        if this.repo.is_some() {
+            this.reload(cx);
         }
+        this
     }
 
-    /// Shows one file's history, or the whole log for `None`.
-    pub fn show_path(&mut self, path: Option<String>, cx: &mut Context<Self>) {
-        if self.path != path {
-            self.path = path;
-            self.selected = None;
-            self.reload(cx);
+    /// A tab configured before its first frame, with one load.
+    pub fn for_tab(repo: Option<PathBuf>, path: Option<String>, cx: &mut Context<Self>) -> Self {
+        Self::configured(repo, path, true, cx)
+    }
+
+    /// A second view of the same repository and path, with its own filter,
+    /// selection and scroll for a split.
+    pub fn split_of(source: &Entity<GitLog>, cx: &mut Context<Self>) -> Self {
+        let (repo, path, all_branches) = {
+            let log = source.read(cx);
+            (log.repo.clone(), log.path.clone(), log.all_branches)
+        };
+        Self::configured(repo, path, all_branches, cx)
+    }
+
+    /// The repository-relative path whose history this shows, or `None` for
+    /// the whole log.
+    pub fn path_filter(&self) -> Option<&str> {
+        self.path.as_deref()
+    }
+
+    /// Another repository (or none) is shown. Returns whether it changed.
+    pub fn set_repo(&mut self, repo: Option<PathBuf>, cx: &mut Context<Self>) -> bool {
+        if self.repo == repo {
+            return false;
         }
+        // A session-restored file history can arrive before the project's
+        // repository is detected: keep its path for that first repository.
+        let initializing = self.repo.is_none() && repo.is_some();
+        self.repo = repo;
+        if !initializing {
+            self.path = None;
+        }
+        // Everything indexing the old repository's commits goes with them:
+        // `visible` left behind would index an empty `entries` when drawn.
+        self.entries = Arc::new(Vec::new());
+        self.graph = Arc::new(Vec::new());
+        self.selected = None;
+        self.details = None;
+        self.details_task = None;
+        self.apply_filter(cx);
+        self.reload(cx);
+        true
+    }
+
+    /// Shows one file's history, or the whole log for `None`. Returns whether
+    /// the path changed.
+    pub fn show_path(&mut self, path: Option<String>, cx: &mut Context<Self>) -> bool {
+        if self.path == path {
+            return false;
+        }
+        self.path = path;
+        self.selected = None;
+        self.reload(cx);
+        true
     }
 
     pub fn focus_filter(&self, window: &mut Window, cx: &mut App) {
@@ -473,7 +516,9 @@ impl Render for GitLog {
             .gap_1()
             .child(div().mr_1().flex_shrink_0().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.text_muted).child(title))
             .when(self.path.is_some(), |el| {
-                el.child(toggle("log-whole", Icon::X, false, "Show the Whole Log").on_click(cx.listener(|this, _, _, cx| this.show_path(None, cx))))
+                el.child(toggle("log-whole", Icon::X, false, "Show the Whole Log").on_click(cx.listener(|this, _, _, cx| {
+                    this.show_path(None, cx);
+                })))
             })
             // Compact, like the header's buttons, so the header keeps some room around it.
             .child(div().w(px(280.)).child(input_box(&self.filter, Some(Icon::Search), window, cx).h(px(24.)).rounded(px(6.)).text_size(px(12.5))))

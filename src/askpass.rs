@@ -161,7 +161,17 @@ pub fn env() -> Option<Vec<(&'static str, String)>> {
 /// This process was started by Git or SSH to ask a question: asks the Kuana
 /// that ran the command, prints the answer and returns the exit code (1 when
 /// cancelled or unreachable). `None` for a normal launch.
+///
+/// A database SSH tunnel sets `KUANA_ASKPASS_PASSWORD` and runs this
+/// executable as `SSH_ASKPASS`: the password is printed directly, never put
+/// in argv or a file.
 pub fn run_if_asked() -> Option<i32> {
+    if let Ok(secret) = std::env::var("KUANA_ASKPASS_PASSWORD") {
+        let mut out = std::io::stdout();
+        let _ = writeln!(out, "{secret}");
+        let _ = out.flush();
+        return Some(0);
+    }
     let address = std::env::var(VARIABLE).ok()?;
     let (port, token) = address.split_once(':')?;
     let prompt = std::env::args().nth(1).unwrap_or_default();

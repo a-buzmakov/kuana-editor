@@ -576,7 +576,7 @@ impl Render for MultiBufferView {
             }
         }
         let theme = Theme::get(cx).clone();
-        let root = div().key_context("MultiBuffer").track_focus(&self.focus_handle).on_action(cx.listener(Self::open_in_file)).size_full().bg(theme.background);
+        let root = div().key_context("MultiBuffer").track_focus(&self.focus_handle).on_action(cx.listener(Self::open_in_file)).size_full().bg(theme.content());
         if self.items.is_empty() {
             let text = if self.loading > 0 { "Loading…" } else { "Nothing to show" };
             return root.flex().items_center().justify_center().text_color(theme.text_dim).child(text).into_any_element();

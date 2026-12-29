@@ -99,7 +99,6 @@ pub(super) fn init(cx: &mut TestAppContext) {
 pub(super) fn workspace(cx: &mut TestAppContext) -> Ws {
     let window = cx.add_window(Workspace::new);
     let ws = Ws(window);
-    ws.update(cx, |ws, window, cx| ws.window_ready(window, cx));
     cx.run_until_parked();
     ws
 }

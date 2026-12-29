@@ -44,17 +44,16 @@ Everything Kuana does, in one list. Each area has its own page with the details.
   suggested after the caret as dimmed ghost text (several lines too), accepted with Tab; Copilot
   installs and signs in from the status bar; see [Edit predictions](editing.md#edit-predictions)
 - AI, off until you choose a model or start an agent ([AI](ai.md)): agent sessions in tabs beside the
-  code with Kuana's own agent or ACP agents from the registry (Claude, Codex, Gemini CLI, GitHub
-  Copilot…), each step shown with its diff or output, permissions asked, changes reviewed and
-  rejected per session, checkpoints to put files back to any message, `@` file mentions, dropped
-  files and pasted pictures, earlier prompts with ↑, a Git worktree of its own per session if you
-  like, system notifications when one finishes or needs you, the computer kept awake while one
-  works, sessions kept and continued after a restart; dictation (speak a prompt instead of typing
-  it); Inline Assist (a selection rewritten as asked, reviewed as a diff; SQL written for your
-  database's tables), tab completion from your own model, commit messages written from the diff in
-  the repository's style, merge conflicts resolved by the model, MCP servers as tools, files an
-  `.aiignore` names kept away; Claude Code (local or remote) and Gemini CLI in the terminal connect
-  to Kuana, see your selection and propose edits as diffs
+  code with ACP agents from the registry (OpenCode, Codex, Gemini CLI), each step shown with its diff
+  or output, permissions asked, changes reviewed and rejected per session, checkpoints to put files
+  back to any message, `@` file mentions, dropped files and pasted pictures, earlier prompts with ↑,
+  a Git worktree of its own per session if you like, system notifications when one finishes or needs
+  you, the computer kept awake while one works, sessions kept and continued after a restart;
+  dictation (speak a prompt instead of typing it); Inline Assist (a selection rewritten as asked,
+  reviewed as a diff; SQL written for your database's tables), tab completion from your own model,
+  commit messages written from the diff in the repository's style, merge conflicts resolved by the
+  model, MCP servers as tools, files an `.aiignore` names kept away; Claude Code (local or remote)
+  and Gemini CLI in the terminal connect to Kuana, see your selection and propose edits as diffs
 - Inlay hints from the language server (types, parameter names), rulers, visible whitespace,
   control characters shown as dim symbols (␌ for a form feed, ␛, NEL, LS for U+2028),
   column (box) selection with Alt+drag, sort/reverse/de-duplicate lines and case conversions
@@ -62,7 +61,7 @@ Everything Kuana does, in one list. Each area has its own page with the details.
 - Vim mode (`vim_mode`): Normal, Insert, Visual and Visual Line; see [Vim mode](editing.md#vim-mode)
 - Reformat Code (⌥⌘L / Ctrl+Alt+L) and optional format on save, with the project's formatter
   (e.g. its Prettier), the language server, or rustfmt/gofmt/ruff/black/taplo/shfmt on PATH
-- Inline diagnostics, gutter markers, scrollbar markers, a Problems panel and Next / Previous Problem
+- Inline diagnostics, gutter markers, scrollbar markers, a Problems dock under the sidebar view (resizable, toggleable on its own) and Next / Previous Problem
 - Multi-cursor (next/all occurrences, of the caret's word as a whole word with its case; ⌥-click,
   add caret above/below), syntax-aware Extend Selection,
   auto-closing pairs (not in strings and comments; typing steps over only the closing characters
@@ -109,14 +108,15 @@ Everything Kuana does, in one list. Each area has its own page with the details.
 - Breadcrumbs under the tabs (folders, file, then the definitions around the caret; click one to go
   there) and sticky scroll: the header lines of the functions and classes you've scrolled into stay
   pinned at the top of the editor (up to four; click one to jump to it)
-- Databases: a Database view for PostgreSQL, MySQL, MariaDB, SQLite and Oracle (drivers built in)
-  with a schema's tables, views, functions, procedures and triggers (and Oracle's packages and types);
+- Databases: a Database view for PostgreSQL, MySQL, MariaDB, SQLite and Oracle (drivers built in,
+  optional SSH tunnel for all but SQLite) with a schema's tables, views, functions, procedures and
+  triggers (and Oracle's packages and types);
   source opens in tabs and runs on Save with errors in place; ⌘↩ / Ctrl+Enter or the gutter's ▶ runs
   SQL into a results grid with the server's output (DBMS_OUTPUT, notices, warnings) (see
   [Databases](database.md))
 - Git: clone, init, gutter change markers with rollback, inline blame, file status colors, a Commit panel
   (stage, discard, commit, amend, push), staging single changes, side-by-side diffs with changed words
-  highlighted, a log with a branch graph and file history, merge/rebase with conflict resolution in
+  highlighted, a log tab with a branch graph and file history, merge/rebase with conflict resolution in
   the editor, branches, pull and fetch
 - [GitHub pull requests](pull-requests.md): a view with the repository's pull requests, their checks,
   files and diffs, and Checkout, forks included
@@ -125,7 +125,9 @@ Everything Kuana does, in one list. Each area has its own page with the details.
   extensions for languages Kuana doesn't have built in come from its registry
 - Welcome screen with quick-start tiles, Recent Projects, a Git card for the open repository and quick actions
 - 50 built-in themes (36 dark, 14 light) and JSON user themes with live preview; the theme can follow
-  the system's light or dark mode, switching with it without a restart
+  the system's light or dark mode, switching with it without a restart. At full visual effects in the
+  Modern style, islands, chrome and menus get a subtle frosted-glass look over a blurred window
+  background, with the glass opacity adjustable in Settings → Appearance (`glass_opacity`)
 - [Remote development](remote.md): projects on other machines over SSH (your own `ssh`, config and
   keys), in WSL and in containers, dev containers (`devcontainer.json`) included; files, search,
   Git, language servers, terminals, Run, tests and debugging work there through a small server
@@ -137,22 +139,26 @@ Everything Kuana does, in one list. Each area has its own page with the details.
 - Multiple windows, one project each, with a Recent Projects picker; on macOS the
   Window menu and the Dock icon's menu list them. Recent projects are also in the Dock icon's
   menu (macOS) and the taskbar's jump list (Windows)
-- Integrated terminal (⌥F12 / Alt+F12): your login shell in tabs, full colors, mouse support for
-  full-screen programs, selection and copy/paste, Find in the output and scrollback; shell keys
-  like Ctrl+R reach the shell; input methods (Chinese, Japanese, Korean) compose at the cursor;
-  split groups, renamable tabs, and each project's terminals come back in their folders; shell
-  integration for zsh, bash and fish marks each command with how it ended, jumps between commands
-  and copies one's output; see [Terminal shell integration](editing.md#terminal-shell-integration)
+- Integrated terminal (⌥F12 / Alt+F12): your login shell in tabs in the editor's panes (drag them
+  between panes, split a pane, rename or pin them; closing asks while a command runs), full colors,
+  mouse support for full-screen programs, selection and copy/paste, Find in the output and
+  scrollback; shell keys like Ctrl+R reach the shell; input methods (Chinese, Japanese, Korean)
+  compose at the cursor; each project's terminals come back in their folders; shell integration for
+  zsh, bash and fish marks each command with how it ended, jumps between commands and copies one's
+  output; see [Terminal shell integration](editing.md#terminal-shell-integration)
 - Code folding by indentation (Markdown by section), with gutter arrows and a `⋯` placeholder;
   folds are kept with the project
 - [Zen mode](editing.md#zen-mode): everything but the editor hidden, full screen, the text centered at a
   width you choose; the layout comes back as it was when you leave it
 - Layout your way: Modern islands or a Classic layout of square panels, the tool buttons on an
   activity bar (full or compact) or in a title bar row, the sidebar on either side, any of its views
-  (Files, Commit, Database, an extension's) moved to a second sidebar beside the editor; see
-  `ui_style`, `tools_location`, `compact_activity_bar` and `sidebar_dock` in [Settings](settings.md)
+  (Files, Commit, Database, an extension's) moved to a second sidebar beside the editor, and the
+  Problems dock under the sidebar view in the same column (resizable, toggleable on its own, even
+  with the sidebar hidden); see `ui_style`, `tools_location`, `compact_activity_bar` and `sidebar_dock`
+  in [Settings](settings.md)
 - Split panes (side by side or stacked, a file in both if you like) with draggable dividers; drag tabs to reorder them or
-  move them between panes; pinned tabs; a tab menu with Close Others / All / to the Right
+  move them between panes; pinned tabs; a tab menu with Close Others / All / to the Right; the
+  Git log is a tab too (drag, split, close and restore it like an editor)
 - Debugger for Rust, Go, Python, JavaScript/TypeScript and C/C++ (lldb-dap, Delve, debugpy, js-debug):
   breakpoints with conditions and logpoints, attaching to running processes, stepping, frames,
   variables, values inline after the lines that use them and on hover, watches and an evaluating console; see [Debugging](run-and-debug.md#debugging)

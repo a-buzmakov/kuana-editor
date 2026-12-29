@@ -64,6 +64,12 @@ pub struct Theme {
     /// From the `ui_style` setting: the Classic layout (square areas between
     /// separator lines, rectangular tabs) instead of islands.
     pub classic: bool,
+    /// From the `visual_effects` and `ui_style` settings: frosted, translucent
+    /// surfaces over the window's blurred background (Full + Modern only).
+    pub glass: bool,
+    /// From the `glass_opacity` setting: opacity of frosted glass layers as a
+    /// fraction (0–1); default `ISLAND_GLASS` (0.86).
+    pub glass_opacity: f32,
 
     pub ui_font: SharedString,
     pub mono_font: SharedString,
@@ -260,6 +266,8 @@ impl Theme {
             gradients: true,
             reduce_effects: false,
             classic: false,
+            glass: false,
+            glass_opacity: ISLAND_GLASS,
             ui_font: ".SystemUIFont".into(),
             mono_font: "Menlo".into(),
             ui_font_size: DEFAULT_UI_FONT_SIZE,
@@ -377,9 +385,53 @@ impl Theme {
         self.editor_line_height = from.editor_line_height;
         self.terminal_font = from.terminal_font.clone();
         self.terminal_font_size = from.terminal_font_size;
+        self.glass = from.glass;
+        self.glass_opacity = from.glass_opacity;
         self
     }
+
+    /// `color` veiled at `alpha` over the blurred window when glass is on,
+    /// else opaque as given.
+    pub fn veil(&self, color: Rgba, alpha: f32) -> Hsla {
+        if !self.glass {
+            return color.into();
+        }
+        // `alpha` is the layer's opacity at the default glass look; a lower
+        // setting lowers it relative to that, 1.0 makes it opaque.
+        let transparency = (1. - self.glass_opacity.max(0.)) / (1. - ISLAND_GLASS);
+        let layer_alpha = (1. - (1. - alpha) * transparency).clamp(0., 1.);
+        let mut veiled = color;
+        veiled.a *= layer_alpha;
+        veiled.into()
+    }
+
+    /// An island's frosted surface (its content's root uses [`Theme::content`]).
+    pub fn surface(&self) -> Hsla {
+        self.veil(self.background, ISLAND_GLASS)
+    }
+
+    /// Frosted chrome behind the islands, tabs and panels.
+    pub fn chrome(&self) -> Hsla {
+        self.veil(self.panel, CHROME_GLASS)
+    }
+
+    /// Frosted floating surfaces: menus, popovers and tooltips.
+    pub fn elevated_surface(&self) -> Hsla {
+        self.veil(self.elevated, ELEVATED_GLASS)
+    }
+
+    /// A view root inside an island pane: transparent when glass is on, so
+    /// the island's surface shows once instead of stacking translucency.
+    pub fn content(&self) -> Hsla {
+        if self.glass { gpui::transparent_black() } else { self.background.into() }
+    }
 }
+
+/// Opacity of frosted surfaces in glass mode: an island's content, the chrome
+/// around it, and floating menus/popovers.
+const ISLAND_GLASS: f32 = 0.86;
+const CHROME_GLASS: f32 = 0.74;
+const ELEVATED_GLASS: f32 = 0.94;
 
 /// Parses `#rgb`, `#rrggbb` or `#rrggbbaa`.
 pub fn parse_color(s: &str) -> Option<Rgba> {
@@ -1254,6 +1306,8 @@ pub fn apply_fonts(cx: &mut App) {
     theme.gradients = effects.gradients();
     theme.reduce_effects = effects.minimal();
     theme.classic = settings.ui_style() == crate::settings::UiStyle::Classic;
+    theme.glass = effects.gradients() && !theme.classic;
+    theme.glass_opacity = settings.glass_opacity() / 100.;
     cx.set_global(theme);
     cx.refresh_windows();
 }
@@ -1576,5 +1630,66 @@ mod tests {
         assert_eq!(parse_color("#d97757"), Some(rgba(0xd97757ff)));
         assert_eq!(parse_color("#d977572b"), Some(rgba(0xd977572b)));
         assert_eq!(parse_color("red"), None);
+    }
+
+    #[test]
+    fn frosted_surfaces_are_opaque_without_glass_and_veiled_with_it() {
+        let mut theme = Theme::blank_for_tests();
+        theme.background = rgba(0x101418ff);
+        theme.panel = rgba(0x181c20ff);
+        theme.elevated = rgba(0x202428ff);
+        assert!(!theme.glass);
+        assert_eq!(theme.surface(), theme.background.into());
+        assert_eq!(theme.chrome(), theme.panel.into());
+        assert_eq!(theme.elevated_surface(), theme.elevated.into());
+        assert_eq!(theme.content(), theme.background.into());
+        assert!(theme.surface().is_opaque() && theme.chrome().is_opaque() && theme.elevated_surface().is_opaque());
+
+        theme.glass = true;
+        assert_eq!(theme.surface(), theme.background.alpha(ISLAND_GLASS).into());
+        assert_eq!(theme.chrome(), theme.panel.alpha(CHROME_GLASS).into());
+        assert_eq!(theme.elevated_surface(), theme.elevated.alpha(ELEVATED_GLASS).into());
+        assert!(theme.surface().a < 1. && theme.surface().a > 0.);
+        assert!(theme.chrome().a < 1. && theme.chrome().a > 0.);
+        assert!(theme.elevated_surface().a < 1. && theme.elevated_surface().a > 0.);
+        assert_eq!(theme.content(), gpui::transparent_black());
+        // The setup only veils: the theme's own colors stay opaque.
+        assert_eq!(theme.background.a, 1.);
+        assert_eq!(theme.panel.a, 1.);
+        assert_eq!(theme.elevated.a, 1.);
+        // Re-applying a theme keeps the glass state and opacity with the fonts.
+        let fresh = Theme::blank_for_tests();
+        assert!(!fresh.glass);
+        assert_eq!(fresh.glass_opacity, ISLAND_GLASS);
+        theme.glass_opacity = 0.5;
+        let with_fonts = fresh.with_fonts(&theme);
+        assert!(with_fonts.glass);
+        assert_eq!(with_fonts.glass_opacity, 0.5);
+    }
+
+    #[test]
+    fn glass_opacity_scales_frosted_layers() {
+        let mut theme = Theme::blank_for_tests();
+        theme.background = rgba(0x101418ff);
+        theme.panel = rgba(0x181c20ff);
+        theme.elevated = rgba(0x202428ff);
+        let opaque = [theme.surface(), theme.chrome(), theme.elevated_surface()];
+        theme.glass = true;
+        let default = [theme.surface(), theme.chrome(), theme.elevated_surface()];
+        theme.glass_opacity = 0.5;
+        let lowered = [theme.surface(), theme.chrome(), theme.elevated_surface()];
+        for i in 0..3 {
+            assert!(lowered[i].a < default[i].a && lowered[i].a > 0.);
+        }
+        theme.glass_opacity = 1.0;
+        for layer in [theme.surface(), theme.chrome(), theme.elevated_surface()] {
+            assert!(layer.is_opaque());
+        }
+        // Without glass the opacity setting changes nothing.
+        theme.glass = false;
+        assert_eq!(theme.surface(), opaque[0]);
+        assert_eq!(theme.chrome(), opaque[1]);
+        assert_eq!(theme.elevated_surface(), opaque[2]);
+        assert!(theme.surface().is_opaque() && theme.chrome().is_opaque() && theme.elevated_surface().is_opaque());
     }
 }

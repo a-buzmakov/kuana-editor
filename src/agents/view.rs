@@ -135,10 +135,6 @@ pub enum SessionViewEvent {
     RunCommand(String),
     /// Put the files the agent changed since this turn back as they were.
     RestoreTo(usize),
-    /// An earlier message, edited: send `text` in place of turn `turn`'s
-    /// (the workspace asks about the files changed since, then
-    /// `Session::edit_and_send`).
-    Resend { turn: usize, text: String, context: Vec<ContextItem> },
 }
 
 pub struct SessionView {
@@ -170,9 +166,6 @@ pub struct SessionView {
     files: Arc<Vec<PathBuf>>,
     mentions: Option<(String, Vec<PathBuf>)>,
     mention_task: Option<(String, gpui::Task<()>)>,
-    /// The earlier message being edited (its turn): sending replaces it and
-    /// what came after.
-    editing: Option<usize>,
     /// Why the last thing attached wasn't, shown over the composer until
     /// the next try.
     pub notice: Option<SharedString>,
@@ -272,7 +265,6 @@ impl SessionView {
             mentions: None,
             mention_task: None,
             notice: None,
-            editing: None,
             started: false,
             asking: false,
             picked: (0, String::new()),
@@ -785,11 +777,6 @@ impl SessionView {
         cx.background_executor().spawn(async move { super::prompts::record(&folder, &sent) }).detach();
         self.recall = None;
         self.composer.update(cx, |e, cx| e.set_text("", cx));
-        if let Some(turn) = self.editing.take() {
-            cx.emit(SessionViewEvent::Resend { turn, text: text.trim().to_string(), context });
-            cx.notify();
-            return;
-        }
         self.session.update(cx, |s, cx| s.send(text.trim().to_string(), context, cx));
         // The newest message shows, and what the agent does after it.
         self.follow_end();
@@ -813,40 +800,20 @@ impl SessionView {
         }
         if self.session.read(cx).working() {
             self.session.update(cx, |s, cx| s.cancel(cx));
-        } else if self.editing.is_some() {
-            self.stop_editing(cx);
         } else {
             cx.propagate();
         }
     }
 
-    /// Editing an earlier message (Edit on it): its text in the composer,
-    /// which sends it in that message's place. An agent that can't go back
-    /// gets the text to send as a new message.
-    fn edit_message(&mut self, turn: usize, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.editing = self.session.read(cx).can_rewind().then_some(turn);
+    /// Editing an earlier message (Edit on it): puts its text in the composer
+    /// to send as a new message.
+    fn edit_message(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.composer.update(cx, |e, cx| {
             e.set_text(&text, cx);
             let end = text.len();
             e.select_range(end..end, cx);
         });
         window.focus(&self.composer.focus_handle(cx), cx);
-        cx.notify();
-    }
-
-    /// Puts an edit back as it was (Escape, or ✕ on its banner).
-    pub fn stop_editing(&mut self, cx: &mut Context<Self>) {
-        if self.editing.take().is_some() {
-            self.composer.update(cx, |e, cx| e.set_text("", cx));
-            cx.notify();
-        }
-    }
-
-    /// Edits `turn` again (the workspace's question about files was cancelled).
-    pub fn resume_editing(&mut self, turn: usize, text: &str, context: Vec<ContextItem>, cx: &mut Context<Self>) {
-        self.editing = Some(turn);
-        self.composer.update(cx, |e, cx| e.set_text(text, cx));
-        self.context = context;
         cx.notify();
     }
 
@@ -908,7 +875,6 @@ impl SessionView {
                 let turn = session.turn_of(ix);
                 // A checkpoint: the files the agent changed from here on can go back.
                 let restorable = !session.working() && session.checkpoints.changed_since(turn);
-                let rewinds = session.can_rewind();
                 let group = SharedString::from(format!("user-{ix}"));
                 // Yours on the right, in a bubble as wide as the text (as in
                 // Claude's apps); what you attached over it; its actions,
@@ -944,8 +910,8 @@ impl SessionView {
                         self.message_actions(ix, &group, text.clone(), cx)
                             .child(
                                 icon_button(SharedString::from(format!("edit-{ix}")), Icon::Pencil, theme.text_dim.into(), cx)
-                                    .tooltip(move |_, cx| tooltip_view(if rewinds { "Edit: change it and send it again in its place" } else { "Edit: put it in the composer to change and send again" }, cx))
-                                    .on_click(cx.listener(move |v, _, window, cx| v.edit_message(turn, text.clone(), window, cx))),
+                                    .tooltip(|_, cx| tooltip_view("Edit: put it in the composer to change and send again", cx))
+                                    .on_click(cx.listener(move |v, _, window, cx| v.edit_message(text.clone(), window, cx))),
                             )
                             .when(restorable, |el| {
                                 el.child(
@@ -984,17 +950,6 @@ impl SessionView {
                 // The agent's answer as plain text across the column, its
                 // Copy under it on hover.
                 let group = SharedString::from(format!("answer-{ix}"));
-                // The newest answer can be asked for again (agents that can
-                // go back: Kuana's).
-                let retry = {
-                    let session = self.session.read(cx);
-                    let entries = &session.transcript.entries;
-                    session.can_rewind()
-                        && session.is_connected()
-                        && !session.state.busy()
-                        && entries.iter().rposition(|e| matches!(e, Entry::Assistant { .. })) == Some(ix)
-                        && !entries[ix..].iter().any(|e| matches!(e, Entry::User { .. }))
-                };
                 div()
                     .id(group.clone())
                     .group(group.clone())
@@ -1002,13 +957,7 @@ impl SessionView {
                     .flex()
                     .flex_col()
                     .child(markdown_preview::render(&blocks, &draw, cx))
-                    .child(self.message_actions(ix, &group, text, cx).when(retry, |el| {
-                        el.child(
-                            icon_button(SharedString::from(format!("retry-{ix}")), Icon::Refresh, theme.text_dim.into(), cx)
-                                .tooltip(|_, cx| tooltip_view("Retry: answer the last message again", cx))
-                                .on_click(cx.listener(|v, _, _, cx| v.session.update(cx, |s, cx| s.retry_answer(cx)))),
-                        )
-                    }))
+                    .child(self.message_actions(ix, &group, text, cx))
                     .into_any_element()
             }
             Entry::Thought { text } => {
@@ -1743,23 +1692,6 @@ impl SessionView {
                         .flex()
                         .flex_col()
                         .gap_1p5()
-                        .when_some(self.editing, |el, turn| {
-                            el.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .text_size(px(12.))
-                                    .text_color(theme.text_muted)
-                                    .child(icon_el(Icon::Pencil, px(12.), theme.accent.into()))
-                                    .child(div().flex_1().min_w_0().truncate().child(format!("Editing message {turn}: sending replaces it and everything after")))
-                                    .child(
-                                        icon_button("agent-stop-editing", Icon::X, theme.text_dim.into(), cx)
-                                            .tooltip(|_, cx| tooltip_view("Stop Editing (Esc)", cx))
-                                            .on_click(cx.listener(|v, _, _, cx| v.stop_editing(cx))),
-                                    ),
-                            )
-                        })
                         .when_some(self.notice.clone(), |el, notice| el.child(div().text_size(px(12.)).text_color(theme.warning).child(notice)))
                         .when(!self.context.is_empty(), |el| {
                             el.child(div().flex().flex_wrap().gap_1().children(self.context.iter().enumerate().map(|(i, item)| {
@@ -1919,7 +1851,7 @@ impl Render for SessionView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme.background)
+            .bg(theme.content())
             .child(self.render_header(cx))
             .child(
                 div()
@@ -2262,8 +2194,8 @@ fn composer_pill(id: &'static str, icon: Option<Icon>, label: String, theme: &Th
 }
 
 /// An icon for the permission mode, by what its id says it does (agents
-/// name theirs: Claude's `default`, `acceptEdits`, `plan`, `auto`,
-/// `bypassPermissions`; Kuana Agent's `ask`, `edit`, `plan`).
+/// name theirs: `default`, `acceptEdits`, `plan`, `auto`,
+/// `bypassPermissions`).
 fn mode_icon(session: &Session) -> Icon {
     let id = match session.mode_option() {
         Some(option) => option.current.as_str().unwrap_or_default().to_lowercase(),

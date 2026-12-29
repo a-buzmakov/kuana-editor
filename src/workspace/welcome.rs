@@ -86,7 +86,7 @@ impl Workspace {
             .items_center()
             .justify_center()
             .gap_1()
-            .bg(theme.background)
+            .bg(theme.content())
             .text_size(px(13.))
             .child(
                 hint("empty-search", "Search Everywhere", Some(double_shift_label().to_string()))
@@ -111,7 +111,7 @@ impl Workspace {
         let theme = Theme::get(cx).clone();
         let disk = self.welcome_disk(cx);
         // Lay out for the space the welcome screen actually gets.
-        let sidebar = if self.show_sidebar { self.shown_sidebar_width() } else { px(0.) };
+        let sidebar = if self.show_sidebar || self.show_problems { self.shown_sidebar_width() } else { px(0.) };
         let available = window.viewport_size().width - sidebar;
         let wide = available > px(820.);
 
@@ -430,7 +430,7 @@ impl Workspace {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.welcome_scroll)
-            .bg(theme.background)
+            .bg(theme.content())
             .child(
                 div()
                     .min_h(gpui::relative(1.))

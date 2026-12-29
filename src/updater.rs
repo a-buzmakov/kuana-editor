@@ -1,11 +1,15 @@
-//! Updates from GitHub Releases. The release workflow attaches `latest.json`
-//! (the version and, per platform, an archive's name and SHA-256) and signs it
-//! with minisign; Kuana only trusts a manifest whose signature matches
-//! `PUBLIC_KEY`, so a tampered download or a hijacked release can't install
-//! anything. `releases/latest/download/…` always resolves to the newest
-//! published release (drafts and pre-releases are skipped), so checking needs
-//! no API calls. Downloads go through `curl`, which macOS, Windows 10+ and
-//! Linux distributions ship.
+//! Updates from GitHub Releases. Each published release attaches `latest.json`
+//! (version, commit, release tag, and per platform an archive's name and
+//! SHA-256) and signs it with minisign; Kuana only trusts a manifest whose
+//! signature matches `PUBLIC_KEY`, so a tampered download or a hijacked release
+//! can't install anything. `releases/latest/download/…` always resolves to the
+//! newest published release (drafts and pre-releases are skipped), so checking
+//! needs no API calls. Downloads go through `curl`, which macOS, Windows 10+
+//! and Linux distributions ship.
+//!
+//! Merges to `main` publish rolling releases (`main-<commit>`) with the same
+//! Cargo.toml version as the previous build, so a manifest's newer commit
+//! counts as an update too; version tags publish stable releases as before.
 //!
 //! An update downloads in the background and waits for Restart to Update in
 //! the status bar: that swaps the installed app for the new one, quits, and
@@ -25,10 +29,10 @@ use sha2::{Digest, Sha256};
 
 use crate::settings::Settings;
 
-pub(crate) const REPO: &str = "berkayakin/kuana-editor";
-/// Release signing key (`~/.minisign/kin-release.pub` on the maintainer's
+pub(crate) const REPO: &str = "a-buzmakov/kuana-editor";
+/// Release signing key (`~/.minisign/kuana-release.pub` on the maintainer's
 /// machine); the secret half is the repository secret `MINISIGN_SECRET_KEY`.
-const PUBLIC_KEY: &str = "RWR5QO9LE08wWLXENZBBui1DNd0r9UFw0h8OV/EB2bWiFgHtIlRP0K70";
+const PUBLIC_KEY: &str = "RWSL+SHge/XbXU28bJpjUNScvcEES8pHZ1pSX79GGhUpAD9SwDukyvtl";
 const FIRST_CHECK: Duration = Duration::from_secs(10);
 const CHECK_EVERY: Duration = Duration::from_secs(4 * 60 * 60);
 /// Where a downloaded archive is unpacked, next to the installed app so the
@@ -203,6 +207,10 @@ fn quit_to_relaunch(cx: &mut App) {
 #[derive(Deserialize, Debug)]
 struct Manifest {
     version: String,
+    /// Commit the release was built from (`KUANA_COMMIT` is its short form).
+    commit: Option<String>,
+    /// Release tag its assets are under (rolling `main-<sha>` or `v<version>`).
+    tag: Option<String>,
     /// By platform key (`platform()`).
     assets: HashMap<String, Asset>,
 }
@@ -234,7 +242,12 @@ fn download_latest() -> Result<Option<Downloaded>, String> {
     let manifest = fetch(&format!("{base}/latest.json"))?;
     let signature = fetch(&format!("{base}/latest.json.minisig"))?;
     let manifest = verified_manifest(&manifest, &signature, PUBLIC_KEY)?;
-    if !is_newer(&manifest.version, env!("CARGO_PKG_VERSION")) {
+    if !update_available(
+        &manifest.version,
+        manifest.commit.as_deref(),
+        env!("CARGO_PKG_VERSION"),
+        option_env!("KUANA_COMMIT"),
+    ) {
         return Ok(None);
     }
     // A release whose build failed for this platform simply isn't offered.
@@ -251,7 +264,9 @@ fn download_latest() -> Result<Option<Downloaded>, String> {
         }
     }
     if sha256_hex(&archive).as_deref() != Some(asset.sha256.as_str()) {
-        let url = format!("https://github.com/{REPO}/releases/download/v{}/{}", manifest.version, asset.name);
+        let default_tag = format!("v{}", manifest.version);
+        let tag = manifest.tag.as_deref().unwrap_or(&default_tag);
+        let url = format!("https://github.com/{REPO}/releases/download/{tag}/{}", asset.name);
         let partial = dir.join(format!("{}.part", asset.name));
         download(&url, &partial, &format!("Kuana {}", manifest.version), None)?;
         if sha256_hex(&partial).as_deref() != Some(asset.sha256.as_str()) {
@@ -295,14 +310,19 @@ pub(crate) fn server_binary(os: &str, arch: &str) -> Result<Vec<u8>, String> {
         return std::fs::read(&own).map_err(|e| e.to_string());
     }
     let version = env!("CARGO_PKG_VERSION");
-    let base = format!("https://github.com/{REPO}/releases/download/v{version}");
+    let default_tag = format!("v{version}");
+    let tag = option_env!("KUANA_RELEASE_TAG").filter(|tag| !tag.is_empty()).unwrap_or(&default_tag);
+    if !valid_tag(tag) {
+        return Err(format!("The release tag {tag} isn't valid."));
+    }
+    let base = format!("https://github.com/{REPO}/releases/download/{tag}");
     let manifest = fetch(&format!("{base}/latest.json"))?;
     let signature = fetch(&format!("{base}/latest.json.minisig"))?;
     let manifest = verified_manifest(&manifest, &signature, PUBLIC_KEY)?;
     let asset = manifest.assets.get(&format!("server-{os}-{arch}")).ok_or_else(|| format!("Kuana {version} has no kuana-server for {os} {arch}."))?;
     let dir = downloads_dir()?.join("servers");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let archive = dir.join(format!("{version}-{}", asset.name));
+    let archive = dir.join(format!("{tag}-{}", asset.name));
     if sha256_hex(&archive).as_deref() != Some(asset.sha256.as_str()) {
         let partial = archive.with_extension("part");
         download(&format!("{base}/{}", asset.name), &partial, &format!("kuana-server for {os} {arch}"), None)?;
@@ -330,22 +350,65 @@ fn verified_manifest(data: &[u8], signature: &[u8], public_key: &str) -> Result<
     if manifest.assets.values().any(|a| a.name.is_empty() || a.name.starts_with('.') || a.name.contains(['/', '\\'])) {
         return Err("latest.json names an invalid file.".into());
     }
+    if let Some(tag) = &manifest.tag
+        && !valid_tag(tag)
+    {
+        return Err("latest.json names an invalid release tag.".into());
+    }
     Ok(manifest)
+}
+
+/// Parses "1.2.3" with an optional leading `v` and "-pre" suffix into version
+/// numbers and whether it's a release; prereleases sort before the release.
+fn parse_version(version: &str) -> Option<(Vec<u64>, bool)> {
+    let version = version.trim().trim_start_matches('v');
+    let (numbers, pre) = match version.split_once('-') {
+        Some((numbers, _)) => (numbers, true),
+        None => (version, false),
+    };
+    let numbers = numbers.split('.').map(|n| n.parse().ok()).collect::<Option<Vec<u64>>>()?;
+    Some((numbers, !pre))
 }
 
 /// Whether `candidate` is a later version than `current` ("1.2.3", with an
 /// optional "-pre" suffix that sorts before the release).
 pub(crate) fn is_newer(candidate: &str, current: &str) -> bool {
-    fn parse(version: &str) -> Option<(Vec<u64>, bool)> {
-        let version = version.trim().trim_start_matches('v');
-        let (numbers, pre) = match version.split_once('-') {
-            Some((numbers, _)) => (numbers, true),
-            None => (version, false),
-        };
-        let numbers = numbers.split('.').map(|n| n.parse().ok()).collect::<Option<Vec<u64>>>()?;
-        Some((numbers, !pre))
+    matches!((parse_version(candidate), parse_version(current)), (Some(a), Some(b)) if a > b)
+}
+
+/// Whether the manifest's release is an update to this build: a newer version,
+/// or the same version built from another commit (rolling `main` releases keep
+/// Cargo.toml's version). Older versions are never offered, and a same-version
+/// update needs both commits.
+pub(crate) fn update_available(
+    manifest_version: &str,
+    manifest_commit: Option<&str>,
+    current_version: &str,
+    current_commit: Option<&str>,
+) -> bool {
+    let (Some(manifest), Some(current)) = (parse_version(manifest_version), parse_version(current_version)) else {
+        return false;
+    };
+    if manifest > current {
+        return true;
     }
-    matches!((parse(candidate), parse(current)), (Some(a), Some(b)) if a > b)
+    if manifest < current {
+        return false;
+    }
+    match (manifest_commit, current_commit) {
+        (Some(a), Some(b)) => commits_differ(a, b),
+        _ => false,
+    }
+}
+
+fn commits_differ(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim().to_ascii_lowercase(), b.trim().to_ascii_lowercase());
+    !a.is_empty() && !b.is_empty() && !(a.starts_with(&b) || b.starts_with(&a))
+}
+
+/// A release tag becomes a URL path segment and a cache file name.
+fn valid_tag(tag: &str) -> bool {
+    !tag.is_empty() && tag.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 
 pub(crate) fn sha256_hex(path: &Path) -> Option<String> {
@@ -621,10 +684,55 @@ AxrB0JdAasRgQFsgqpgRL89NottkeVOjXZ4tCR71ugQX75l253CoRpkYNv4ZOlrhGWODeFXKIfyqi75T
         let manifest = verified_manifest(TEST_MANIFEST.as_bytes(), TEST_SIGNATURE.as_bytes(), TEST_KEY).unwrap();
         assert_eq!(manifest.version, "0.2.0");
         assert_eq!(manifest.assets["macos"].name, "Kin-0.2.0-macos.zip");
+        assert!(manifest.commit.is_none());
+        assert!(manifest.tag.is_none());
         let tampered = TEST_MANIFEST.replace("0.2.0", "9.9.9");
         assert!(verified_manifest(tampered.as_bytes(), TEST_SIGNATURE.as_bytes(), TEST_KEY).is_err());
         // The real key didn't sign this.
         assert!(verified_manifest(TEST_MANIFEST.as_bytes(), TEST_SIGNATURE.as_bytes(), PUBLIC_KEY).is_err());
+    }
+
+    #[test]
+    fn reads_commit_and_tag_from_the_manifest() {
+        let manifest: Manifest = serde_json::from_str(
+            r#"{"version":"0.5.0","commit":"0123456789abcdef","tag":"main-0123456789ab","assets":{}}"#,
+        )
+        .unwrap();
+        assert_eq!(manifest.commit.as_deref(), Some("0123456789abcdef"));
+        assert_eq!(manifest.tag.as_deref(), Some("main-0123456789ab"));
+        let old: Manifest = serde_json::from_str(TEST_MANIFEST).unwrap();
+        assert!(old.commit.is_none());
+        assert!(old.tag.is_none());
+    }
+
+    #[test]
+    fn offers_newer_versions_and_new_commits() {
+        assert!(update_available("0.2.0", None, "0.1.0", None));
+        assert!(update_available("0.2.0", Some("def5678"), "0.1.0", None));
+        assert!(update_available("0.2.0", Some("def5678"), "0.2.0", Some("abc1234")));
+        assert!(update_available("v0.2.0", Some("def5678"), "0.2.0", Some("abc1234")));
+        assert!(update_available("0.2.0", Some("ABCDEF9999999999"), "0.2.0", Some("abcdef1")));
+        assert!(update_available("1.0.0", None, "1.0.0-beta.2", Some("abc1234")));
+        assert!(!update_available("0.2.0", Some("abc1234"), "0.2.0", Some("abc1234")));
+        assert!(!update_available("0.2.0", Some("abc1234"), "0.2.0", Some("abc1234567890")));
+        assert!(!update_available("0.2.0", Some("ABC1234567890"), "0.2.0", Some("abc1234")));
+        assert!(!update_available("0.2.0", None, "0.2.0", Some("abc1234")));
+        assert!(!update_available("0.2.0", Some("def5678"), "0.2.0", None));
+        assert!(!update_available("0.1.0", Some("def5678"), "0.2.0", Some("abc1234")));
+        assert!(!update_available("garbage", Some("def5678"), "0.2.0", Some("abc1234")));
+    }
+
+    #[test]
+    fn accepts_only_safe_release_tags() {
+        assert!(valid_tag("v0.5.0"));
+        assert!(valid_tag("v0.5.0-beta.1"));
+        assert!(valid_tag("main-0123456789ab"));
+        assert!(!valid_tag(""));
+        assert!(!valid_tag("../evil"));
+        assert!(!valid_tag("v1/2"));
+        assert!(!valid_tag("v1\\2"));
+        assert!(!valid_tag("main abc"));
+        assert!(!valid_tag("v1?x"));
     }
 
     #[test]

@@ -38,7 +38,7 @@ The table below is the JetBrains keymap.
 | Project sidebar / Problems | ⌘1 / ⌘6 | Alt+1 / Alt+6 |
 | Search the file tree (in the tree; ↑ ↓ go from match to match, Esc ends it) | type a name, or ⌘F | type a name, or Ctrl+F |
 | Move / close and open folders / open in the editor / back to the editor (in the file tree) | ↑ ↓ / ← → / ↩ / ⎋ | ↑ ↓ / ← → / Enter / Esc |
-| Terminal (open, focus, hide) | ⌥F12 | Alt+F12 |
+| Terminal (focus a terminal tab, or switch away from one) | ⌥F12 | Alt+F12 |
 | Run… / Run the selected configuration | ⌃⌥R / ⌃R | Alt+Shift+F10 / Shift+F10 |
 | Run test or function at caret | ⌃⇧R | Ctrl+Shift+F10 |
 | Stop | ⌘F2 | Ctrl+F2 |
@@ -58,7 +58,7 @@ The table below is the JetBrains keymap.
 | Split Right / Down | ⌘\\ / ⌘⇧\\ | Ctrl+\\ / Ctrl+Shift+\\ |
 | [Zen mode](editing.md#zen-mode) (VS Code: ⌘K Z / Ctrl+K Z; Sublime Text: ⌃⇧⌘F / Shift+F11) | Find Action | Find Action |
 | Next pane | ⌥⇥ | — |
-| New / close terminal tab (in the terminal) | ⌘T / ⌘W | Ctrl+Shift+T / Ctrl+Shift+W |
+| New / close terminal tab (in the terminal or its tab menu) | ⌘T / ⌘W | Ctrl+Shift+T / Ctrl+Shift+W |
 | Copy / paste / clear (in the terminal) | ⌘C / ⌘V / ⌘K | Ctrl+Shift+C / Ctrl+Shift+V / — |
 | Find (in the terminal) | ⌘F | Ctrl+Shift+F |
 | Previous / next command (in the terminal, with shell integration) | ⌘↑ / ⌘↓ | Ctrl+↑ / Ctrl+↓ |
@@ -72,7 +72,7 @@ The table below is the JetBrains keymap.
 | Rollback lines (change under caret) | ⌥⌘Z | Ctrl+Alt+Z |
 | Next / previous change | ⌃⌥⇧↓ / ⌃⌥⇧↑ | Ctrl+Alt+Shift+↓ / ↑ |
 | Next / previous problem (VS Code, Zed: F8 / ⇧F8; Sublime Text: F4 / ⇧F4) | F2 / ⇧F2 | F2 / Shift+F2 |
-| Git log | ⌘9 | Alt+9 |
+| Git Log tab (open, bring forward, or close when active) | ⌘9 | Alt+9 |
 | Next / previous change (in a diff) | F7 / ⇧F7 | F7 / Shift+F7 |
 | Settings | ⌘, | Ctrl+Alt+S |
 | Increase / decrease font size | ⌥⌘= / ⌥⌘- | Ctrl+Alt+= / Ctrl+Alt+- |

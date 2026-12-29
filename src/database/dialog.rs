@@ -11,10 +11,10 @@
 
 use gpui::{
     App, AppContext, Bounds, Context, DisplayId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, Render, Subscription, Task,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, div, point, prelude::*, px, size,
+    TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowOptions, div, point, prelude::*, px, size,
 };
 
-use super::{ConnectionConfig, DbKind, Role, SslMode, backend::Session};
+use super::{ConnectionConfig, DbKind, Role, SshAuth, SshTunnel, SslMode, backend::Session};
 use crate::{
     assets::Icon,
     editor::{Cancel, Editor, EditorEvent, Indent, Newline, Outdent},
@@ -25,11 +25,11 @@ use crate::{
 
 /// What happens with the filled-in connection: saving and connecting it, in
 /// the project window the dialog came from.
-pub type OnConnect = Box<dyn Fn(ConnectionConfig, Option<String>, &mut App)>;
+pub type OnConnect = Box<dyn Fn(ConnectionConfig, Option<String>, Option<String>, &mut App)>;
 
-/// The window's size: the dialog's fields and buttons, with room for a
-/// two-line message.
-const WINDOW_SIZE: (f32, f32) = (540., 560.);
+/// The window's size: the dialog's fields (including an expanded SSH tunnel)
+/// and buttons, with room for a two-line message.
+const WINDOW_SIZE: (f32, f32) = (560., 760.);
 
 /// Opens the connection dialog in its own window (`config`: the connection
 /// to edit; `ask_password`: the reason to ask for its password), centered on
@@ -44,9 +44,11 @@ pub fn open(config: Option<ConnectionConfig>, ask_password: Option<String>, disp
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(display, size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)), cx))),
         display_id: display,
         titlebar: Some(TitlebarOptions { title: Some(title.into()), appears_transparent: true, traffic_light_position: Some(point(px(16.), px(13.))) }),
-        is_resizable: false,
+        is_resizable: true,
+        window_min_size: Some(size(px(540.), px(560.))),
         is_minimizable: false,
         app_id: Some("dev.kuana.editor".into()),
+        window_background: WindowBackgroundAppearance::Blurred,
         window_decorations: crate::window_frame::decorations(),
         ..Default::default()
     };
@@ -55,8 +57,8 @@ pub fn open(config: Option<ConnectionConfig>, ask_password: Option<String>, disp
         cx.new(|cx| {
             let dialog = cx.new(|cx| ConnectionDialog::new(config, ask_password, window, cx));
             let subscription = cx.subscribe_in(&dialog, window, move |_, _, event: &ConnectionDialogEvent, window, cx| {
-                if let ConnectionDialogEvent::Connect { config, password } = event {
-                    on_connect(config.clone(), password.clone(), cx);
+                if let ConnectionDialogEvent::Connect { config, password, ssh_secret } = event {
+                    on_connect(config.clone(), password.clone(), ssh_secret.clone(), cx);
                 }
                 window.remove_window();
             });
@@ -89,9 +91,10 @@ impl Render for ConnectionWindow {
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 pub enum ConnectionDialogEvent {
-    /// Save it (with the password typed, if any), then connect.
-    Connect { config: ConnectionConfig, password: Option<String> },
+    /// Save it (with the password and SSH secret typed, if any), then connect.
+    Connect { config: ConnectionConfig, password: Option<String>, ssh_secret: Option<String> },
     Dismissed,
 }
 
@@ -117,6 +120,14 @@ pub struct ConnectionDialog {
     file: Entity<Editor>,
     user: Entity<Editor>,
     password: Entity<Editor>,
+    ssh_enabled: bool,
+    ssh_host: Entity<Editor>,
+    ssh_port: Entity<Editor>,
+    ssh_user: Entity<Editor>,
+    ssh_key_auth: bool,
+    ssh_key: Entity<Editor>,
+    ssh_secret: Entity<Editor>,
+    ssh_save_secret: bool,
     use_sid: bool,
     advanced: bool,
     role: Role,
@@ -124,6 +135,7 @@ pub struct ConnectionDialog {
     save_password: bool,
     error: Option<String>,
     test: Option<Test>,
+    scroll: gpui::ScrollHandle,
     _test_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -155,8 +167,17 @@ impl ConnectionDialog {
         let file = field("~/projects/app.db", cx);
         let user = field("", cx);
         let password = cx.new(|cx| Editor::password("Password", cx));
+        let ssh_host = field("bastion.example.com", cx);
+        let ssh_port = field("22", cx);
+        let ssh_user = field("", cx);
+        let ssh_key = field("~/.ssh/id_ed25519", cx);
         let editing = config.is_some();
         let config = config.unwrap_or_else(|| ConnectionConfig { id: super::new_id(), kind: DbKind::Postgres, save_password: true, ..Default::default() });
+        let ssh = config.ssh.clone().filter(|_| config.kind != DbKind::Sqlite);
+        let ssh_enabled = ssh.is_some();
+        let ssh_key_auth = matches!(ssh.as_ref().map(|s| &s.auth), Some(SshAuth::Key { .. }));
+        let ssh_placeholder = if ssh_key_auth { "Passphrase (optional)" } else { "SSH password" };
+        let ssh_secret = cx.new(|cx| Editor::password(ssh_placeholder, cx));
         let set = |field: &Entity<Editor>, text: &str, cx: &mut Context<Self>| {
             field.update(cx, |e, cx| {
                 e.set_text(text, cx);
@@ -174,12 +195,40 @@ impl ConnectionDialog {
             set(&database, &config.database, cx);
         }
         set(&user, &config.user, cx);
+        if let Some(ssh) = &ssh {
+            set(&ssh_host, &ssh.host, cx);
+            set(&ssh_port, &ssh.port().to_string(), cx);
+            set(&ssh_user, &ssh.user, cx);
+            if let SshAuth::Key { path } = &ssh.auth {
+                set(&ssh_key, &path.to_string_lossy(), cx);
+            }
+        } else {
+            set(&ssh_port, "22", cx);
+        }
         if editing && config.save_password {
             // Read in the background: the keychain can wait for the user to
             // allow Kuana in. Filled in unless something was typed meanwhile.
             let id = config.id.clone();
             let read = cx.background_executor().spawn(async move { super::saved_password(&id) });
             let field = password.clone();
+            cx.spawn(async move |_, cx| {
+                let Some(saved) = read.await else { return };
+                field
+                    .update(cx, |e, cx| {
+                        if e.text(cx).is_empty() {
+                            e.set_text(&saved, cx);
+                            e.select_range(saved.len()..saved.len(), cx);
+                        }
+                    });
+            })
+            .detach();
+        }
+        if let Some(ssh) = &ssh
+            && ssh.save_secret
+        {
+            let id = config.id.clone();
+            let read = cx.background_executor().spawn(async move { super::saved_ssh_secret(&id) });
+            let field = ssh_secret.clone();
             cx.spawn(async move |_, cx| {
                 let Some(saved) = read.await else { return };
                 field
@@ -201,7 +250,7 @@ impl ConnectionDialog {
             }
             cx.notify();
         };
-        let subscriptions = [&name, &host, &port, &service, &connect_string, &database, &file, &user, &password]
+        let subscriptions = [&name, &host, &port, &service, &connect_string, &database, &file, &user, &password, &ssh_host, &ssh_port, &ssh_user, &ssh_key, &ssh_secret]
             .into_iter()
             .map(|f| cx.subscribe(f, on_edit))
             .collect();
@@ -218,6 +267,14 @@ impl ConnectionDialog {
             file,
             user,
             password,
+            ssh_enabled,
+            ssh_host,
+            ssh_port,
+            ssh_user,
+            ssh_key_auth,
+            ssh_key,
+            ssh_secret,
+            ssh_save_secret: ssh.as_ref().is_none_or(|s| s.save_secret),
             use_sid: config.use_sid,
             advanced: !config.connect_string.trim().is_empty(),
             role: config.role,
@@ -225,6 +282,7 @@ impl ConnectionDialog {
             save_password: config.save_password,
             error: ask_password,
             test: None,
+            scroll: gpui::ScrollHandle::new(),
             _test_task: None,
             _subscriptions: subscriptions,
         };
@@ -267,6 +325,35 @@ impl ConnectionDialog {
         field.read(cx).text(cx).trim().to_string()
     }
 
+    /// The SSH tunnel section as filled in, or what's missing.
+    fn ssh_config(&self, cx: &App) -> Result<SshTunnel, String> {
+        let host = Self::text(&self.ssh_host, cx);
+        if host.is_empty() {
+            return Err("Enter the SSH host".into());
+        }
+        let port_text = Self::text(&self.ssh_port, cx);
+        let port = if port_text.is_empty() {
+            22
+        } else {
+            port_text.parse::<u16>().map_err(|_| "The SSH port is a number, like 22".to_string())?
+        };
+        let port = if port == 0 { 22 } else { port };
+        let user = Self::text(&self.ssh_user, cx);
+        if user.is_empty() {
+            return Err("Enter the SSH user name".into());
+        }
+        let auth = if self.ssh_key_auth {
+            let path = Self::text(&self.ssh_key, cx);
+            if path.is_empty() {
+                return Err("Choose the SSH private key file".into());
+            }
+            SshAuth::Key { path: path.into() }
+        } else {
+            SshAuth::Password
+        };
+        Ok(SshTunnel { host, port, user, auth, save_secret: self.ssh_save_secret })
+    }
+
     /// The connection as filled in, or what's missing.
     fn config(&self, cx: &App) -> Result<ConnectionConfig, String> {
         let kind = self.kind;
@@ -282,6 +369,9 @@ impl ConnectionDialog {
             }
             return Ok(ConnectionConfig { name, database: file, save_password: false, ..base });
         }
+        if kind == DbKind::Oracle && self.advanced && self.ssh_enabled {
+            return Err("SSH tunnels need Oracle's Host and Port; turn off the connect string to use a tunnel".into());
+        }
         let user = Self::text(&self.user, cx);
         let host = Self::text(&self.host, cx);
         let port_text = Self::text(&self.port, cx);
@@ -290,6 +380,7 @@ impl ConnectionDialog {
         } else {
             port_text.parse::<u16>().map_err(|_| format!("The port is a number, like {}", kind.default_port()))?
         };
+        let ssh = if self.ssh_enabled { Some(self.ssh_config(cx)?) } else { None };
         if kind != DbKind::Oracle {
             let database = Self::text(&self.database, cx);
             if host.is_empty() {
@@ -301,7 +392,7 @@ impl ConnectionDialog {
             if name.is_empty() {
                 name = if database.is_empty() { format!("{user}@{host}") } else { format!("{user}@{host}/{database}") };
             }
-            return Ok(ConnectionConfig { name, host, port, database, user, ssl: self.ssl, ..base });
+            return Ok(ConnectionConfig { name, host, port, database, user, ssl: self.ssl, ssh, ..base });
         }
         let connect_string = if self.advanced { Self::text(&self.connect_string, cx) } else { String::new() };
         let service = Self::text(&self.service, cx);
@@ -317,11 +408,20 @@ impl ConnectionDialog {
         if name.is_empty() {
             name = if self.advanced { format!("{user}@{connect_string}") } else { format!("{user}@{host}/{service}") };
         }
-        Ok(ConnectionConfig { name, host, port, service, use_sid: self.use_sid, connect_string, user, role: self.role, ..base })
+        Ok(ConnectionConfig { name, host, port, service, use_sid: self.use_sid, connect_string, user, role: self.role, ssh, ..base })
     }
 
     fn password_text(&self, cx: &App) -> Option<String> {
         let text = self.password.read(cx).text(cx);
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// The SSH password or key passphrase typed, only when a tunnel is on.
+    fn ssh_secret_text(&self, cx: &App) -> Option<String> {
+        if !self.ssh_enabled || self.kind == DbKind::Sqlite {
+            return None;
+        }
+        let text = self.ssh_secret.read(cx).text(cx);
         (!text.is_empty()).then_some(text)
     }
 
@@ -340,7 +440,8 @@ impl ConnectionDialog {
                     (DbKind::Sqlite, _) => None,
                     (_, password) => Some(password.unwrap_or_default()),
                 };
-                cx.emit(ConnectionDialogEvent::Connect { config, password });
+                let ssh_secret = self.ssh_secret_text(cx);
+                cx.emit(ConnectionDialogEvent::Connect { config, password, ssh_secret });
             }
             Err(err) => {
                 self.error = Some(err);
@@ -359,8 +460,9 @@ impl ConnectionDialog {
             }
         };
         let password = self.password_text(cx).unwrap_or_default();
+        let ssh_secret = self.ssh_secret_text(cx);
         self.test = Some(Test::Running);
-        let connecting = Session::connect(&config, password);
+        let connecting = Session::connect(&config, password, ssh_secret);
         self._test_task = Some(cx.spawn(async move |this, cx| {
             let result = connecting.await.unwrap_or_else(|_| Err("The connection thread stopped".into()));
             this.update(cx, |this, cx| {
@@ -395,6 +497,26 @@ impl ConnectionDialog {
         .detach();
     }
 
+    fn browse_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Choose".into()) });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(mut paths))) = rx.await
+                && let Some(path) = paths.pop()
+            {
+                this.update_in(cx, |this, window, cx| {
+                    let shown = crate::clone_dialog::display_path(&path);
+                    this.ssh_key.update(cx, |e, cx| {
+                        e.set_text(&shown, cx);
+                        e.select_range(shown.len()..shown.len(), cx);
+                    });
+                    window.focus(&this.ssh_key.focus_handle(cx), cx);
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
     fn on_enter(&mut self, _: &Newline, _: &mut Window, cx: &mut Context<Self>) {
         self.connect(cx);
     }
@@ -404,12 +526,20 @@ impl ConnectionDialog {
     }
 
     fn fields(&self) -> Vec<&Entity<Editor>> {
-        match self.kind {
+        let mut fields = match self.kind {
             DbKind::Sqlite => vec![&self.name, &self.file],
             DbKind::Postgres | DbKind::Mysql => vec![&self.name, &self.host, &self.port, &self.database, &self.user, &self.password],
             DbKind::Oracle if self.advanced => vec![&self.name, &self.connect_string, &self.user, &self.password],
             DbKind::Oracle => vec![&self.name, &self.host, &self.port, &self.service, &self.user, &self.password],
+        };
+        if self.kind != DbKind::Sqlite && self.ssh_enabled {
+            fields.extend([&self.ssh_host, &self.ssh_port, &self.ssh_user]);
+            if self.ssh_key_auth {
+                fields.push(&self.ssh_key);
+            }
+            fields.push(&self.ssh_secret);
         }
+        fields
     }
 
     fn step_field(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -621,6 +751,88 @@ impl Render for ConnectionDialog {
                     )
             }
         };
+        let ssh_section = if kind == DbKind::Sqlite {
+            div()
+        } else {
+            let toggle = check("db-ssh-toggle", self.ssh_enabled, "Tunnel through SSH")
+                .tooltip(|_, cx| tooltip_view("Connect through an SSH server using the system ssh", cx))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.ssh_enabled = !this.ssh_enabled;
+                    this.error = None;
+                    this.test = None;
+                    cx.notify();
+                }));
+            let mut section = div().flex().flex_col().gap_1p5().child(toggle);
+            if self.ssh_enabled {
+                let auth_segment = |id: &'static str, text: &'static str, key_auth: bool, cx: &mut Context<Self>| {
+                    segment(id, text, self.ssh_key_auth == key_auth).on_click(cx.listener(move |this, _, _, cx| {
+                        this.ssh_key_auth = key_auth;
+                        let placeholder = if key_auth { "Passphrase (optional)" } else { "SSH password" };
+                        this.ssh_secret.update(cx, |e, cx| e.set_placeholder(placeholder, cx));
+                        this.error = None;
+                        this.test = None;
+                        cx.notify();
+                    }))
+                };
+                let host_port = div()
+                    .flex()
+                    .gap_2()
+                    .child(field("SSH host", &self.ssh_host, window, cx))
+                    .child(div().flex().flex_col().gap_1p5().w(px(90.)).child(label("SSH port")).child(div().flex().child(input_box(&self.ssh_port, None, window, cx))));
+                let user_auth = div()
+                    .flex()
+                    .gap_2()
+                    .child(field("SSH user", &self.ssh_user, window, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(label("Authentication"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .h(px(28.))
+                                    .child(auth_segment("db-ssh-auth-password", "Password", false, cx))
+                                    .child(auth_segment("db-ssh-auth-key", "Private key", true, cx)),
+                            ),
+                    );
+                let credential = if self.ssh_key_auth {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(label("Private key"))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(div().flex().flex_1().child(input_box(&self.ssh_key, Some(Icon::File), window, cx)))
+                                .child(text_button("db-ssh-key-browse", "Browse…", false, cx).on_click(cx.listener(|this, _, window, cx| this.browse_key(window, cx)))),
+                        )
+                } else {
+                    field("SSH password", &self.ssh_secret, window, cx)
+                };
+                let save_ssh = check("db-ssh-save-secret", self.ssh_save_secret, if self.ssh_key_auth { "Save passphrase" } else { "Save SSH password" })
+                    .tooltip(|_, cx| tooltip_view("Kept in the system keychain", cx))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.ssh_save_secret = !this.ssh_save_secret;
+                        this.error = None;
+                        this.test = None;
+                        cx.notify();
+                    }));
+                section = section
+                    .child(div().text_size(px(11.5)).text_color(theme.text_dim).child("The database host and port above are reached from the SSH host (for example 127.0.0.1)."))
+                    .child(host_port)
+                    .child(user_auth)
+                    .child(credential)
+                    .child(save_ssh);
+            }
+            section
+        };
         let kinds = DbKind::ALL.into_iter().map(|k| {
             let id: &'static str = match k {
                 DbKind::Postgres => "db-kind-postgres",
@@ -699,19 +911,25 @@ impl Render for ConnectionDialog {
             .child(div().flex().items_center().gap_1().px_4().pb_3().children(kinds))
             .child(
                 div()
+                    .id("connection-fields")
                     .flex()
                     .flex_col()
+                    .flex_1()
+                    .min_h(px(0.))
                     .gap_1p5()
                     .px_4()
                     .pb_2()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     .child(label("Name"))
                     .child(div().flex().child(input_box(&self.name, None, window, cx)))
                     .child(div().h(px(4.)))
                     .child(where_fields)
-                    .child(div().min_h(px(34.)).pt_1().text_size(px(12.)).text_color(hint_color).line_clamp(2).child(hint)),
+                    .child(div().h(px(4.)))
+                    .child(ssh_section),
             )
+            .child(div().min_h(px(34.)).px_4().pb_1().text_size(px(12.)).text_color(hint_color).line_clamp(2).child(hint))
             // The buttons stay at the window's foot.
-            .child(div().flex_1())
             .child(
                 div()
                     .flex()

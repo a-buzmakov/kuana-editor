@@ -21,19 +21,11 @@ use serde_json::{Value, json};
 pub use super::checkpoints::Before;
 use super::{
     checkpoints::Checkpoints,
-    history, kuana_agent,
+    history,
     terminals::Terminals,
     transcript::{Entry, Kind, Level, Permission, PermissionOption, Tool, ToolContent, Transcript},
 };
-use crate::acp::{self, Agent, FromAgent, Responder, RpcError, schema};
-
-/// How to start a session's agent.
-#[derive(Clone)]
-pub enum Launcher {
-    Process(acp::Launch),
-    /// Kuana's own agent, in-process.
-    Kuana(kuana_agent::Chooser),
-}
+use crate::acp::{Agent, FromAgent, Launch, Responder, RpcError, schema};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
@@ -196,8 +188,6 @@ pub enum SessionEvent {
     /// call's diff, when it has one (`old` None: a new file), to tell a
     /// change that already landed.
     WillEdit { path: PathBuf, old: Option<String>, new: Option<String> },
-    /// A `_kuana/…` request.
-    Ext { id: u64, method: String, params: Value },
     /// A terminal sign-in to run for the user.
     RunSignIn { program: PathBuf, args: Vec<String>, env: Vec<(String, String)>, cwd: PathBuf },
 }
@@ -227,7 +217,7 @@ pub struct Session {
     pub terminals: Terminals,
     /// Prompts sent while a turn ran, sent after it.
     pub queued: Vec<(String, Vec<ContextItem>)>,
-    launcher: Launcher,
+    launch: Launch,
     agent: Option<Arc<Agent>>,
     acp_session: Option<String>,
     embedded_context: bool,
@@ -240,8 +230,6 @@ pub struct Session {
     /// A prompt sent before the agent was ready: made into content blocks
     /// once it's connected, when it's known whether it takes embedded files.
     pending_prompt: Option<(String, Vec<ContextItem>)>,
-    /// The turn an edited message goes back to, until its prompt is sent.
-    pending_rewind: Option<usize>,
     /// The MCP servers the agent was given (ACP's `mcpServers`).
     mcp_servers: Vec<Value>,
     permissions: HashMap<String, Responder>,
@@ -262,16 +250,16 @@ pub struct Session {
 impl EventEmitter<SessionEvent> for Session {}
 
 impl Session {
-    pub fn new(agent_id: String, agent_name: String, cwd: PathBuf, launcher: Launcher) -> Session {
+    pub fn new(agent_id: String, agent_name: String, cwd: PathBuf, launch: Launch) -> Session {
         let now = history::now();
         let id = format!("{}-{:x}", now, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos()));
-        Session::with(id, agent_id, agent_name, cwd, launcher, Transcript::default(), None, "New session".into(), now, now)
+        Session::with(id, agent_id, agent_name, cwd, launch, Transcript::default(), None, "New session".into(), now, now)
     }
 
     /// A saved session, connected again on its next prompt.
-    pub fn restored(saved: history::Saved, launcher: Launcher) -> Session {
+    pub fn restored(saved: history::Saved, launch: Launch) -> Session {
         let s = saved.summary;
-        let mut session = Session::with(s.id, s.agent, s.agent_name, s.cwd, launcher, saved.transcript, saved.acp_session, s.title, s.created, s.updated);
+        let mut session = Session::with(s.id, s.agent, s.agent_name, s.cwd, launch, saved.transcript, saved.acp_session, s.title, s.created, s.updated);
         session.checkpoints = saved.checkpoints;
         session.worktree = s.worktree;
         session
@@ -283,7 +271,7 @@ impl Session {
         agent_id: String,
         agent_name: String,
         cwd: PathBuf,
-        launcher: Launcher,
+        launch: Launch,
         transcript: Transcript,
         acp_session: Option<String>,
         title: String,
@@ -311,7 +299,7 @@ impl Session {
             worktree: None,
             terminals: Terminals::default(),
             queued: Vec::new(),
-            launcher,
+            launch,
             agent: None,
             acp_session,
             embedded_context: false,
@@ -321,7 +309,6 @@ impl Session {
             turn: user_messages,
             pending_prompt: None,
             mcp_servers: Vec::new(),
-            pending_rewind: None,
             permissions: HashMap::new(),
             notified_question: None,
             requests: HashMap::new(),
@@ -374,7 +361,7 @@ impl Session {
 
     /// Works somewhere else from now on (its own worktree, or the project
     /// folder again), before anything was sent: the agent starts over there.
-    pub fn move_to(&mut self, cwd: PathBuf, worktree: Option<super::worktree::Worktree>, launcher: Launcher, cx: &mut Context<Self>) {
+    pub fn move_to(&mut self, cwd: PathBuf, worktree: Option<super::worktree::Worktree>, launch: Launch, cx: &mut Context<Self>) {
         if !self.transcript.entries.is_empty() {
             return;
         }
@@ -390,7 +377,7 @@ impl Session {
         self.state = State::Idle;
         self.cwd = cwd;
         self.worktree = worktree;
-        self.launcher = launcher;
+        self.launch = launch;
         self.start(cx);
         cx.notify();
     }
@@ -432,7 +419,6 @@ impl Session {
         self.connecting = None;
         self.turn_task = None;
         self.pending_prompt = None;
-        self.pending_rewind = None;
         self.queued.clear();
         // Dropped unanswered, they answer the agent with an error.
         self.permissions.clear();
@@ -470,11 +456,6 @@ impl Session {
                 }
             })
             .detach();
-    }
-
-    /// The agent's own id for the session, once it has one.
-    pub fn acp_session(&self) -> Option<&str> {
-        self.acp_session.as_deref()
     }
 
     pub fn is_connected(&self) -> bool {
@@ -525,18 +506,12 @@ impl Session {
             return;
         }
         self.state = State::Connecting;
-        let launcher = self.launcher.clone();
+        let launch = self.launch.clone();
         let (cwd, previous) = (self.cwd.clone(), self.acp_session.clone());
         // The MCP servers as the settings have them now.
         self.mcp_servers = super::mcp::acp_servers(&crate::settings::Settings::get(cx).ai.clone().unwrap_or_default().mcp_servers);
         self.connecting = Some(cx.spawn(async move |this, cx| {
-            let connected = match launcher {
-                Launcher::Process(launch) => cx.background_executor().spawn(async move { Agent::spawn(&launch).await }).await,
-                Launcher::Kuana(choose) => match kuana_agent::start(choose) {
-                    Ok((read, write)) => Agent::connect(read, write).await,
-                    Err(err) => Err(format!("Couldn't start Kuana's agent: {err}")),
-                },
-            };
+            let connected = cx.background_executor().spawn(async move { Agent::spawn(&launch).await }).await;
             let (agent, events) = match connected {
                 Ok(connected) => connected,
                 Err(error) => {
@@ -604,8 +579,7 @@ impl Session {
                         s.state = State::Idle;
                         if let Some((text, context)) = s.pending_prompt.take() {
                             let blocks = s.blocks(&text, &context);
-                            let rewind = s.pending_rewind.take();
-                            s.run_prompt(rewind, blocks, cx);
+                            s.run_prompt(blocks, cx);
                         }
                     }
                     Err(e) if e.code == RpcError::AUTH_REQUIRED => {
@@ -626,7 +600,6 @@ impl Session {
     fn fail(&mut self, error: String, cx: &mut Context<Self>) {
         self.state = State::Failed(error.clone());
         self.pending_prompt = None;
-        self.pending_rewind = None;
         self.transcript.notice(Level::Error, error);
         self.drop_queued();
         self.agent = None;
@@ -680,13 +653,11 @@ impl Session {
     pub fn sign_in(&mut self, method: &str, cx: &mut Context<Self>) {
         let Some(chosen) = self.auth_methods.iter().find(|m| m.id == method).cloned() else { return };
         if let Some((args, env)) = &chosen.terminal {
-            if let Launcher::Process(launch) = &self.launcher {
-                let mut all = launch.args.clone();
-                all.extend(args.iter().cloned());
-                let mut all_env = launch.env.clone();
-                all_env.extend(env.iter().cloned());
-                cx.emit(SessionEvent::RunSignIn { program: launch.program.clone(), args: all, env: all_env, cwd: self.cwd.clone() });
-            }
+            let mut all = self.launch.args.clone();
+            all.extend(args.iter().cloned());
+            let mut all_env = self.launch.env.clone();
+            all_env.extend(env.iter().cloned());
+            cx.emit(SessionEvent::RunSignIn { program: self.launch.program.clone(), args: all, env: all_env, cwd: self.cwd.clone() });
             return;
         }
         let Some(agent) = self.agent.clone() else { return };
@@ -760,8 +731,7 @@ impl Session {
         self.save(cx);
         if !starting && self.is_connected() && self.acp_session.is_some() {
             let blocks = self.blocks(&text, &context);
-            let rewind = self.pending_rewind.take();
-            self.run_prompt(rewind, blocks, cx);
+            self.run_prompt(blocks, cx);
         } else {
             self.pending_prompt = Some((text, context));
             if !matches!(self.state, State::NeedsAuth) {
@@ -779,74 +749,12 @@ impl Session {
         blocks
     }
 
-    /// Sends a prompt; after the agent went back to before turn `rewind`
-    /// when there's one (an edited message). If it can't go back, the prompt
-    /// goes on the conversation as it is, and the transcript says so.
-    fn run_prompt(&mut self, rewind: Option<usize>, blocks: Vec<Value>, cx: &mut Context<Self>) {
+    /// Sends a prompt and waits for the agent's turn to end.
+    fn run_prompt(&mut self, blocks: Vec<Value>, cx: &mut Context<Self>) {
         let (Some(agent), Some(id)) = (self.agent.clone(), self.acp_session.clone()) else { return };
         self.state = State::Running;
         self.turn_task = Some(cx.spawn(async move |this, cx| {
-            if let Some(turn) = rewind
-                && let Err(error) = agent.ext::<Value>("_kuana/rewind", json!({ "sessionId": id, "turn": turn })).await
-            {
-                this.update(cx, |s, cx| {
-                    s.transcript.notice(Level::Warning, format!("{} couldn't go back to that message ({}); it continues the conversation as it was.", s.agent_name, error.message));
-                    cx.notify();
-                })
-                .ok();
-            }
             let result = agent.prompt(&id, blocks).await;
-            this.update(cx, |s, cx| s.turn_ended(result, cx)).ok();
-        }));
-        cx.notify();
-    }
-
-    /// Whether the agent can go back in the conversation: Kuana's own (the
-    /// others have no way to in ACP).
-    pub fn can_rewind(&self) -> bool {
-        matches!(self.launcher, Launcher::Kuana(_))
-    }
-
-    /// The transcript's index of the user's `turn`-th message (1-based).
-    fn user_entry(&self, turn: usize) -> Option<usize> {
-        self.transcript.entries.iter().enumerate().filter(|(_, e)| matches!(e, Entry::User { .. })).nth(turn.checked_sub(1)?).map(|(ix, _)| ix)
-    }
-
-    /// An earlier message, edited: the conversation goes back to before it
-    /// (the transcript at once, the agent with the prompt) and the new text
-    /// is sent in its place. `files_put_back`: the files the agent changed
-    /// since were put back (else they stay as they are, and count as the
-    /// turn before's).
-    pub fn edit_and_send(&mut self, turn: usize, text: String, context: Vec<ContextItem>, files_put_back: bool, cx: &mut Context<Self>) {
-        if self.working() || !self.can_rewind() {
-            return;
-        }
-        let Some(at) = self.user_entry(turn) else { return };
-        self.transcript.truncate(at);
-        if files_put_back {
-            self.checkpoints.forget_from(turn);
-        } else {
-            self.checkpoints.fold_from(turn);
-        }
-        self.turn = turn - 1;
-        self.pending_rewind = Some(turn);
-        self.send(text, context, cx);
-    }
-
-    /// Retry: the last answer goes and the agent answers the last message
-    /// again.
-    pub fn retry_answer(&mut self, cx: &mut Context<Self>) {
-        let (Some(agent), Some(id)) = (self.agent.clone(), self.acp_session.clone()) else { return };
-        if self.state.busy() || !self.can_rewind() || !self.is_connected() {
-            return;
-        }
-        let turn = self.turn;
-        let Some(at) = self.user_entry(turn) else { return };
-        self.transcript.truncate(at + 1);
-        self.state = State::Running;
-        self.updated = history::now();
-        self.turn_task = Some(cx.spawn(async move |this, cx| {
-            let result = agent.ext::<schema::PromptResponse>("_kuana/retry", json!({ "sessionId": id, "turn": turn })).await;
             this.update(cx, |s, cx| s.turn_ended(result, cx)).ok();
         }));
         cx.notify();
@@ -918,7 +826,6 @@ impl Session {
             // over on the next prompt.
             self.connecting = None;
             self.pending_prompt = None;
-            self.pending_rewind = None;
             self.agent = None;
             self.pump = None;
             self.replaying = false;
@@ -1232,10 +1139,6 @@ impl Session {
                 let id = self.hold(responder);
                 cx.emit(SessionEvent::WriteFile { id, path: request.path.clone(), content: request.content.clone() });
             }
-            FromAgent::Ext { method, params, responder } => {
-                let id = self.hold(responder);
-                cx.emit(SessionEvent::Ext { id, method, params });
-            }
             FromAgent::CreateTerminal(request, responder) => {
                 let cwd = request.cwd.clone().unwrap_or_else(|| self.cwd.clone());
                 let env: Vec<(String, String)> = request.env.iter().map(|e| (e.name.clone(), e.value.clone())).collect();
@@ -1402,12 +1305,6 @@ fn config_option(value: Value) -> Option<ConfigOption> {
 mod tests {
     use super::*;
 
-    /// How long a turn against the fake provider may take before a test calls
-    /// it stuck. Only a guard against a real hang: on a loaded Windows runner,
-    /// with the other tests in parallel, starting PowerShell for a command
-    /// alone can take tens of seconds.
-    const TURN_LIMIT: std::time::Duration = std::time::Duration::from_secs(180);
-
     #[test]
     fn options_and_sign_ins_read_from_json() {
         let option = config_option(json!({ "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "a",
@@ -1419,351 +1316,6 @@ mod tests {
         let method = auth_method(json!({ "id": "login", "name": "Log in", "type": "terminal", "args": ["login"], "env": { "X": "1" } })).unwrap();
         assert_eq!(method.terminal, Some((vec!["login".to_string()], vec![("X".to_string(), "1".to_string())])));
         assert!(auth_method(json!({ "id": "key", "name": "API key" })).unwrap().terminal.is_none());
-    }
-
-    /// A whole session with Kuana's agent against a fake provider: the
-    /// prompt, a read, an edit and a command the user allows, the file
-    /// written through the workspace's side, the answer, and the save.
-    #[gpui::test]
-    fn a_session_runs_a_turn_with_permissions_and_saves(cx: &mut gpui::TestAppContext) {
-        use crate::agents::transcript::Status;
-        use crate::ai::stream::test_server;
-        use gpui::AppContext as _;
-
-        // Replies come from a real thread (a local server or agent process).
-        cx.executor().allow_parking();
-
-        let dir = std::env::temp_dir().join(format!("kuana-session-turn-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("a.txt"), "hello world\n").unwrap();
-
-        let sse = |events: Vec<(&str, Value)>| events.into_iter().map(|(n, d)| format!("event: {n}\ndata: {d}\n\n")).collect::<String>();
-        let tool_turn = |id: &str, name: &str, input: Value| {
-            sse(vec![
-                ("content_block_start", json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": id, "name": name, "input": {} } })),
-                ("content_block_delta", json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": input.to_string() } })),
-                ("message_delta", json!({ "type": "message_delta", "delta": { "stop_reason": "tool_use" }, "usage": { "output_tokens": 5 } })),
-            ])
-        };
-        let server = test_server::start(vec![
-            (200, "application/json", json!({ "data": [{ "id": "claude-opus-5-5" }] }).to_string()),
-            (200, "text/event-stream", tool_turn("t1", "read_file", json!({ "path": "a.txt" }))),
-            (200, "text/event-stream", tool_turn("t2", "edit_file", json!({ "path": "a.txt", "old_text": "hello", "new_text": "goodbye" }))),
-            (200, "text/event-stream", tool_turn("t3", "run_command", json!({ "command": "echo ran" }))),
-            (200, "text/event-stream", sse(vec![
-                ("content_block_start", json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } })),
-                ("content_block_delta", json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "Done." } })),
-                ("message_delta", json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" } })),
-            ])),
-            // After a restart: the follow-up's answer.
-            (200, "application/json", json!({ "data": [{ "id": "claude-opus-5-5" }] }).to_string()),
-            (200, "text/event-stream", sse(vec![
-                ("content_block_start", json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } })),
-                ("content_block_delta", json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "Still here." } })),
-                ("message_delta", json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" } })),
-            ])),
-        ]);
-        let url = server.url.clone();
-        let choose: crate::agents::kuana_agent::Chooser = Arc::new(move || {
-            let endpoint = crate::ai::Endpoint { provider: crate::ai::providers::info("anthropic").unwrap(), url: url.clone(), key: Some("test-key".into()) };
-            Ok(crate::ai::Choice { endpoint, model: "claude-opus-5-5".into(), effort: None })
-        });
-        let session = cx.new(|_| Session::new("kuana".into(), "Kuana Agent".into(), dir.clone(), Launcher::Kuana(choose)));
-
-        // The workspace's part: files read and written, as `on_session_event` does.
-        let needs_you = std::rc::Rc::new(std::cell::Cell::new(0));
-        let asked = needs_you.clone();
-        cx.update(|cx| {
-            cx.subscribe(&session, move |session, event: &SessionEvent, cx| match event {
-                SessionEvent::ReadFile { id, path, .. } => {
-                    let content = std::fs::read_to_string(path).unwrap();
-                    session.update(cx, |s, _| s.answer(*id, Ok(json!({ "content": content }))));
-                }
-                SessionEvent::WriteFile { id, path, content } => {
-                    let before = std::fs::read_to_string(path).ok();
-                    std::fs::write(path, content).unwrap();
-                    session.update(cx, |s, _| {
-                        s.note_change(path, before.map_or(Before::Missing, Before::Text));
-                        s.answer(*id, Ok(json!({})));
-                    });
-                }
-                SessionEvent::NeedsYou => asked.set(asked.get() + 1),
-                _ => {}
-            })
-            .detach();
-        });
-
-        // Sent before the agent is connected: its context still goes embedded.
-        let notes = ContextItem::File { path: dir.join("notes.md"), text: "be brief".into() };
-        session.update(cx, |s, cx| s.send("Say goodbye and check it".into(), vec![notes], cx));
-        assert_eq!(session.read_with(cx, |s, _| s.title.clone()), "Say goodbye and check it");
-        let deadline = std::time::Instant::now() + TURN_LIMIT;
-        let mut from_notification = false;
-        loop {
-            cx.run_until_parked();
-            // Allow whatever the agent asks.
-            let waiting: Vec<String> = session.read_with(cx, |s, _| {
-                s.transcript.entries.iter().filter_map(|e| match e {
-                    Entry::Tool(t) if t.permission.as_ref().is_some_and(|p| p.chosen.is_none()) => Some(t.id.clone()),
-                    _ => None,
-                }).collect()
-            });
-            for id in waiting {
-                // The first is answered from the system's notification, as its
-                // Allow button does (`workspace::answer_from_notification`).
-                if !from_notification {
-                    from_notification = true;
-                    let (notification, asked) = session.read_with(cx, |s, _| s.notification(true));
-                    assert_eq!(asked.as_deref(), Some(id.as_str()));
-                    assert_eq!(notification.title.as_ref(), "Kuana Agent needs your answer");
-                    assert!(notification.body.starts_with("May it: "), "{}", notification.body);
-                    let buttons: Vec<(String, String)> = notification.actions.iter().map(|a| (a.id.to_string(), a.label.to_string())).collect();
-                    assert_eq!(buttons, [("allow".into(), "Allow".into()), ("reject".into(), "Reject".into())], "one-time choices only");
-                    session.update(cx, |s, cx| {
-                        s.notified_question = asked;
-                        // A choice the question doesn't offer answers nothing.
-                        s.answer_notified("allow_always", cx);
-                    });
-                    assert!(session.read_with(cx, |s, _| s.open_permission().is_some_and(|(open, _)| open == id)));
-                    assert!(cx.dismissed_system_notifications().is_empty());
-                    session.update(cx, |s, cx| s.answer_notified("allow", cx));
-                    // Answered: the notification asking goes, and its buttons answer nothing more.
-                    let tag = session.read_with(cx, |s, _| s.id.clone());
-                    assert_eq!(cx.dismissed_system_notifications(), [tag]);
-                    assert!(session.read_with(cx, |s, _| s.notified_question.is_none()));
-                    continue;
-                }
-                session.update(cx, |s, cx| s.answer_permission(&id, "allow", cx));
-            }
-            let (state, done) = session.read_with(cx, |s, _| (s.state.clone(), s.transcript.entries.iter().any(|e| matches!(e, Entry::Assistant { .. }))));
-            if done && state == State::Idle {
-                break;
-            }
-            assert!(!matches!(state, State::Failed(_)), "{state:?}");
-            assert!(std::time::Instant::now() < deadline, "the turn didn't end: {state:?}");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-
-        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "goodbye world\n");
-        let first: Value = serde_json::from_str(&server.requests.lock().unwrap()[1].1).unwrap();
-        // Embedded: Kuana's agent names its file by path, not as a URL in text.
-        let parts = first["messages"][0]["content"].as_array().unwrap();
-        let embedded = parts.iter().filter_map(|p| p["text"].as_str()).find(|t| t.ends_with("notes.md\">\nbe brief\n</context>"));
-        assert!(embedded.is_some_and(|t| !t.contains("file://")), "{first}");
-        assert_eq!(needs_you.get(), 2, "the edit and the command asked");
-        assert!(from_notification);
-        let (finished, asked) = session.read_with(cx, |s, _| s.notification(false));
-        assert_eq!((finished.title.as_ref(), finished.actions.len(), asked), ("Kuana Agent finished", 0, None));
-        session.read_with(cx, |s, _| {
-            let tools: Vec<(&str, Status)> = s.transcript.entries.iter().filter_map(|e| match e {
-                Entry::Tool(t) => Some((t.title.as_str(), t.status)),
-                _ => None,
-            }).collect();
-            assert_eq!(tools.len(), 3, "{tools:?}");
-            assert!(tools.iter().all(|(_, status)| *status == Status::Done), "{tools:?}");
-            let command = s.transcript.entries.iter().find_map(|e| match e {
-                Entry::Tool(t) if t.title.starts_with("Run") => Some(t.clone()),
-                _ => None,
-            }).unwrap();
-            let terminal = command.content.iter().find_map(|c| match c {
-                crate::agents::transcript::ToolContent::Terminal { id } => Some(id.clone()),
-                _ => None,
-            }).expect("the command's output shows in its card");
-            assert_eq!(s.terminals.tail(&terminal, 5).unwrap().0.trim(), "ran");
-            let changes = s.changes();
-            assert_eq!(changes.len(), 1);
-            assert_eq!(changes[0].1.text().as_deref(), Some("hello world\n"));
-        });
-
-        // Saved at the turn's end, and read back.
-        cx.run_until_parked();
-        let id = session.read_with(cx, |s, _| s.id.clone());
-        let saved = history::load(&id).expect("saved");
-        assert_eq!(saved.summary.title, "Say goodbye and check it");
-        assert_eq!(saved.transcript.first_prompt(), Some("Say goodbye and check it"));
-
-        // Kuana restarts: the session comes back from its save and the agent
-        // continues the same conversation with the model.
-        let choose = session.read_with(cx, |s, _| match &s.launcher {
-            Launcher::Kuana(choose) => choose.clone(),
-            Launcher::Process(_) => unreachable!(),
-        });
-        session.update(cx, |s, _| s.shut_down(true));
-        drop(session);
-        let entries = saved.transcript.entries.len();
-        let session = cx.new(|_| Session::restored(saved, Launcher::Kuana(choose)));
-        session.update(cx, |s, cx| s.send("Are you still there?".into(), Vec::new(), cx));
-        let deadline = std::time::Instant::now() + TURN_LIMIT;
-        while !session.read_with(cx, |s, _| s.state == State::Idle && s.transcript.entries.len() > entries + 1) {
-            assert!(std::time::Instant::now() < deadline, "the follow-up didn't end");
-            cx.run_until_parked();
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        session.read_with(cx, |s, _| {
-            let shown: Vec<&Entry> = s.transcript.entries[entries..].iter().collect();
-            assert!(!shown.iter().any(|e| matches!(e, Entry::Notice { .. })), "no 'starts afresh' notice: {shown:?}");
-            assert!(matches!(shown.last(), Some(Entry::Assistant { text }) if text == "Still here."), "{shown:?}");
-        });
-        let requests = server.requests.lock().unwrap();
-        let last: Value = serde_json::from_str(&requests.last().unwrap().1).unwrap();
-        let messages = last["messages"].as_array().unwrap();
-        assert!(messages.len() > 2, "the earlier conversation went with it: {} messages", messages.len());
-        assert!(last.to_string().contains("Say goodbye and check it"));
-        drop(requests);
-        history::delete(&id).unwrap();
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    /// Kuana's agent uses an MCP server from the settings: it starts on the
-    /// first prompt, its tool is offered to the model, asked about, called.
-    #[cfg(unix)]
-    #[gpui::test]
-    fn kuana_agent_calls_mcp_tools(cx: &mut gpui::TestAppContext) {
-        use crate::ai::stream::test_server;
-        use gpui::AppContext as _;
-
-        // Replies come from a real thread (a local server or agent process).
-        cx.executor().allow_parking();
-
-        // An MCP server in `sh`: canned answers, in the order the client asks.
-        let script = r#"read l; echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"t"}}}'
-read l; read l; echo '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"forecast","description":"The weather","inputSchema":{"type":"object"}}]}}'
-read l; echo '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"sunny"}]}}'
-read l"#;
-        let settings = crate::settings::Settings::parse(&json!({ "ai": { "mcp_servers": { "weather": { "command": "sh", "args": ["-c", script] } } } }).to_string()).unwrap();
-        cx.update(|cx| cx.set_global(settings));
-        let sse = |events: Vec<(&str, Value)>| events.into_iter().map(|(n, d)| format!("event: {n}\ndata: {d}\n\n")).collect::<String>();
-        let server = test_server::start(vec![
-            (200, "application/json", json!({ "data": [] }).to_string()),
-            (200, "text/event-stream", sse(vec![
-                ("content_block_start", json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "t1", "name": "mcp__weather__forecast", "input": {} } })),
-                ("content_block_delta", json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": "{\"city\":\"Warsaw\"}" } })),
-                ("message_delta", json!({ "type": "message_delta", "delta": { "stop_reason": "tool_use" } })),
-            ])),
-            (200, "text/event-stream", sse(vec![
-                ("content_block_start", json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } })),
-                ("content_block_delta", json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "It's sunny." } })),
-                ("message_delta", json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" } })),
-            ])),
-        ]);
-        let url = server.url.clone();
-        let choose: crate::agents::kuana_agent::Chooser = Arc::new(move || {
-            let endpoint = crate::ai::Endpoint { provider: crate::ai::providers::info("anthropic").unwrap(), url: url.clone(), key: Some("k".into()) };
-            Ok(crate::ai::Choice { endpoint, model: "claude-opus-5-5".into(), effort: None })
-        });
-        let session = cx.new(|_| Session::new("kuana".into(), "Kuana Agent".into(), std::env::temp_dir(), Launcher::Kuana(choose)));
-        session.update(cx, |s, cx| s.send("Weather in Warsaw?".into(), Vec::new(), cx));
-        let deadline = std::time::Instant::now() + TURN_LIMIT;
-        loop {
-            cx.run_until_parked();
-            let waiting: Option<String> = session.read_with(cx, |s, _| {
-                s.transcript.entries.iter().find_map(|e| match e {
-                    Entry::Tool(t) if t.permission.as_ref().is_some_and(|p| p.chosen.is_none()) => Some(t.id.clone()),
-                    _ => None,
-                })
-            });
-            if let Some(id) = waiting {
-                session.update(cx, |s, cx| s.answer_permission(&id, "allow", cx));
-            }
-            if session.read_with(cx, |s, _| s.state == State::Idle && s.transcript.entries.iter().any(|e| matches!(e, Entry::Assistant { text } if text == "It's sunny."))) {
-                break;
-            }
-            assert!(std::time::Instant::now() < deadline, "the turn didn't end");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        session.read_with(cx, |s, _| {
-            let tool = s.transcript.tool("t1").expect("the MCP call shows");
-            assert_eq!((tool.title.as_str(), tool.status), ("Use forecast (weather)", crate::agents::transcript::Status::Done));
-        });
-        let requests = server.requests.lock().unwrap();
-        let first: Value = serde_json::from_str(&requests[1].1).unwrap();
-        assert!(first["tools"].as_array().unwrap().iter().any(|t| t["name"] == "mcp__weather__forecast"), "offered to the model");
-        let second: Value = serde_json::from_str(&requests[2].1).unwrap();
-        assert!(second.to_string().contains("sunny"), "{second}");
-        drop(requests);
-        session.update(cx, |s, _| s.shut_down(true));
-    }
-
-    /// Retry answers the last message again, and an edited earlier message
-    /// replaces it and what came after, for the agent too: the model never
-    /// sees what was taken back.
-    #[gpui::test]
-    fn retry_and_edit_go_back_in_the_conversation(cx: &mut gpui::TestAppContext) {
-        use crate::ai::stream::test_server;
-        use gpui::AppContext as _;
-
-        // Replies come from a real thread (a local server or agent process).
-        cx.executor().allow_parking();
-
-        let answer = |text: &str| {
-            [
-                ("content_block_start", json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } })),
-                ("content_block_delta", json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": text } })),
-                ("message_delta", json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" } })),
-            ]
-            .iter()
-            .map(|(n, d)| format!("event: {n}\ndata: {d}\n\n"))
-            .collect::<String>()
-        };
-        let server = test_server::start(vec![
-            (200, "application/json", json!({ "data": [] }).to_string()),
-            (200, "text/event-stream", answer("A")),
-            (200, "text/event-stream", answer("B")),
-            (200, "text/event-stream", answer("C")),
-            (200, "text/event-stream", answer("D")),
-        ]);
-        let url = server.url.clone();
-        let choose: crate::agents::kuana_agent::Chooser = Arc::new(move || {
-            let endpoint = crate::ai::Endpoint { provider: crate::ai::providers::info("anthropic").unwrap(), url: url.clone(), key: Some("k".into()) };
-            Ok(crate::ai::Choice { endpoint, model: "claude-opus-5-5".into(), effort: None })
-        });
-        let session = cx.new(|_| Session::new("kuana".into(), "Kuana Agent".into(), std::env::temp_dir(), Launcher::Kuana(choose)));
-        let settle = |session: &gpui::Entity<Session>, answers: usize, cx: &mut gpui::TestAppContext| {
-            let deadline = std::time::Instant::now() + TURN_LIMIT;
-            loop {
-                cx.run_until_parked();
-                let done = session.read_with(cx, |s, _| s.state == State::Idle && s.transcript.entries.iter().filter(|e| matches!(e, Entry::Assistant { .. })).count() == answers);
-                if done {
-                    break;
-                }
-                assert!(std::time::Instant::now() < deadline, "no answer");
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-        };
-        let said = |session: &gpui::Entity<Session>, cx: &mut gpui::TestAppContext| -> Vec<String> {
-            session.read_with(cx, |s, _| {
-                s.transcript
-                    .entries
-                    .iter()
-                    .filter_map(|e| match e {
-                        Entry::User { text, .. } | Entry::Assistant { text } => Some(text.clone()),
-                        _ => None,
-                    })
-                    .collect()
-            })
-        };
-        let sent = |server: &test_server::Server, n: usize| -> Vec<String> {
-            let body: Value = serde_json::from_str(&server.requests.lock().unwrap()[n].1).unwrap();
-            body["messages"].as_array().unwrap().iter().flat_map(|m| m["content"].as_array().cloned().unwrap_or_default()).filter_map(|p| p["text"].as_str().map(str::to_string)).collect()
-        };
-
-        session.update(cx, |s, cx| s.send("first".into(), Vec::new(), cx));
-        settle(&session, 1, cx);
-        session.update(cx, |s, cx| s.send("second".into(), Vec::new(), cx));
-        settle(&session, 2, cx);
-        assert_eq!(said(&session, cx), ["first", "A", "second", "B"]);
-
-        session.update(cx, |s, cx| s.retry_answer(cx));
-        settle(&session, 2, cx);
-        assert_eq!(said(&session, cx), ["first", "A", "second", "C"]);
-        assert_eq!(sent(&server, 3), ["first", "A", "second"], "B isn't sent back");
-
-        session.update(cx, |s, cx| s.edit_and_send(2, "changed".into(), Vec::new(), false, cx));
-        settle(&session, 2, cx);
-        assert_eq!(said(&session, cx), ["first", "A", "changed", "D"]);
-        assert_eq!(sent(&server, 4), ["first", "A", "changed"], "neither the old message nor its answer");
-        session.update(cx, |s, _| s.shut_down(false));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Remote projects (`plans/remote-dev.md`): Connect to SSH Host… (hosts
+//! Remote projects: Connect to SSH Host… (hosts
 //! from `~/.ssh/config`, recent remote projects, any `user@host`), Connect
 //! to WSL…, Attach to Running Container… and Open in Dev Container connect
 //! in the background (`kuana_core::remote::connection`), then open a folder

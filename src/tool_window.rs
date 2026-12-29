@@ -13,8 +13,8 @@
 
 use gpui::{
     App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, Pixels, Render, SharedString, Size,
-    Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point,
-    prelude::*, px, size,
+    Subscription, Task, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions, div, point, prelude::*, px, size,
 };
 
 use crate::{
@@ -105,6 +105,7 @@ pub fn open<V: Render + Focusable>(
         window_min_size: Some(min),
         is_minimizable: false,
         app_id: Some("dev.kuana.editor".into()),
+        window_background: WindowBackgroundAppearance::Blurred,
         window_decorations: crate::window_frame::decorations(),
         ..Default::default()
     };

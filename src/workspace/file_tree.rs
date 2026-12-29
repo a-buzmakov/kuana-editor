@@ -41,17 +41,6 @@ impl Workspace {
         if let Some(session) = &mut session {
             self.breakpoints = session.breakpoints.iter().map(|b| (root.join(&b.path), b.breakpoints.clone())).collect();
             self.bookmarks = session.bookmarks.iter().map(|b| (root.join(&b.path), b.bookmarks.clone())).collect();
-            // The project's own terminal panel, unless this window has shells already.
-            if let Some(terminals) = session.terminals.take()
-                && self.terminals.read(cx).is_empty()
-            {
-                if terminals.open {
-                    self.bottom = Some(BottomPanel::Terminal);
-                } else {
-                    self.hide_bottom(BottomPanel::Terminal);
-                }
-                self.terminals.update(cx, |p, _| p.set_saved(Some(terminals)));
-            }
         }
         // The run widget shows what this project ran last.
         self.last_run = session.as_mut().and_then(|s| s.last_run.take());
@@ -92,7 +81,6 @@ impl Workspace {
         if self.items(cx).is_empty() {
             self.restore_session(window, cx);
         }
-        self.start_terminal_panel(window, cx);
         if self.restricted(cx) {
             if self.onboarding.is_some() {
                 self.trust_waits = true;
@@ -324,11 +312,6 @@ impl Workspace {
             Some(MenuAction::Venv(choice)) => self.set_venv(choice, cx),
             Some(MenuAction::ShowRepository(store)) => self.show_repo(store, cx),
             Some(MenuAction::ChooseVenv) => self.choose_venv_folder(window, cx),
-            Some(MenuAction::Terminal(terminal)) => {
-                if let Some((g, ix)) = self.terminal_position(&terminal, cx) {
-                    self.activate_terminal(g, ix, window, cx);
-                }
-            }
             Some(MenuAction::TerminalTab(action, terminal)) => self.run_terminal_tab_action(action, terminal, window, cx),
             Some(MenuAction::OpenFile(path)) => self.open_path(path, window, cx),
             Some(MenuAction::SaveBackground) => self.save_background(false, false, cx),

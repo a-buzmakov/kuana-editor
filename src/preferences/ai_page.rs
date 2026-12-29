@@ -1,4 +1,4 @@
-//! Settings → AI: the model Kuana's own features use (provider, API key in
+//! Settings → AI: the model Kuana's AI features use (provider, API key in
 //! the keychain, model, URL, effort), the agents sessions can run (installed
 //! or to install), GitHub Copilot's suggestions and the terminal agents'
 //! connections (Claude Code, Gemini CLI).
@@ -119,7 +119,7 @@ impl Preferences {
         let mut rows = vec![
             setting_row(
                 "Provider",
-                Some("Where Kuana Agent, Inline Assist and commit messages send their requests. Nothing is sent before you choose one.".into()),
+                Some("Where Inline Assist, tab completion, commit messages and conflict resolution send their requests. Nothing is sent before you choose one.".into()),
                 provider_control,
                 None,
                 stacked,
@@ -268,7 +268,7 @@ impl Preferences {
         let mcp_note: SharedString = if servers.is_empty() {
             "Tools agent sessions may use, from programs speaking the Model Context Protocol. Add them under \"ai\" → \"mcp_servers\" in settings.json.".into()
         } else {
-            format!("{}: given to every agent session (Kuana Agent asks before each tool call).", servers.join(", ")).into()
+            format!("{}: given to every ACP agent session.", servers.join(", ")).into()
         };
         let mcp_control = text_button("ai-mcp-edit", "Edit in settings.json", false, cx)
             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(PreferencesEvent::OpenSettingsFile)))
@@ -302,9 +302,7 @@ impl Preferences {
             .into_iter()
             .enumerate()
             .map(|(ix, choice)| {
-                let action: AnyElement = if choice.id == crate::agents::store::KUANA_AGENT {
-                    div().text_size(px(12.)).text_color(theme.text_dim).child("Built in").into_any_element()
-                } else if choice.installing {
+                let action: AnyElement = if choice.installing {
                     text_button(("agent-install", ix), "Installing…", false, cx).into_any_element()
                 } else if !choice.installed || choice.update {
                     let id = choice.id.clone();

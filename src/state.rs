@@ -119,10 +119,15 @@ pub struct SessionState {
     pub sidebar_width: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problems_height: Option<f32>,
+    /// Height of the Problems dock under the sidebar.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problems_dock_height: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub show_sidebar: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub show_problems: Option<bool>,
+    /// Older versions' terminal panel toggle; ignored now that terminals are
+    /// pane tabs (cleared on save).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub show_terminal: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -141,7 +146,8 @@ pub struct SessionState {
     /// Diffs show side by side (`false`: unified).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diff_side_by_side: Option<bool>,
-    /// The bottom panel shows the Git log.
+    /// Older versions' bottom Git log toggle; ignored now that Git Log is a
+    /// pane tab restored from the project session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub show_git_log: Option<bool>,
     /// Recently opened project folders, newest first (the welcome screen's list).
@@ -392,7 +398,8 @@ pub struct ProjectSession {
     /// The other folders' venv picks, by folder (`python_venv` is the primary's).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub folder_venvs: std::collections::BTreeMap<PathBuf, String>,
-    /// The terminal panel; absent in sessions from before it was saved.
+    /// Older versions' terminal panel; terminals are pane tabs now. Kept so
+    /// sessions that still carry it load, and dropped on the next save.
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "none_if_bad")]
     pub terminals: Option<TerminalLayout>,
     /// The configuration the title bar's run widget shows (Run runs it
@@ -415,7 +422,7 @@ pub struct ProjectSession {
     pub other: serde_json::Map<String, serde_json::Value>,
 }
 
-/// The terminal panel's shells, by group (splits side by side).
+/// An older terminal panel's shells, by group (splits side by side).
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct TerminalLayout {
@@ -552,6 +559,16 @@ pub struct TabSession {
     /// The agent session an `AgentSession` tab shows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_session: Option<String>,
+    /// The repository-relative file whose history a `GitLog` tab shows;
+    /// absent for the whole log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_log_path: Option<String>,
+    /// The name the user gave a terminal tab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_name: Option<String>,
+    /// The folder a terminal tab's shell was in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_cwd: Option<PathBuf>,
 }
 
 /// The kinds of pane items a session brings back (see `pane_item`).
@@ -565,6 +582,10 @@ pub enum TabKind {
     MarkdownPreview,
     /// An agent session, by `agent_session` (`agents::history`).
     AgentSession,
+    /// A Git log tab; `git_log_path` is the file whose history it shows.
+    GitLog,
+    /// A shell tab; `terminal_name` and `terminal_cwd` keep its name and folder.
+    Terminal,
 }
 
 impl TabKind {
@@ -674,10 +695,12 @@ mod tests {
             root: "/work/kuana".into(),
             folders: vec!["/work/site".into()],
             tabs: vec![
-                TabSession { kind: TabKind::Editor, path: Some("/work/kuana/a.rs".into()), cursor: 12, top_line: Some(40), unsaved: None, pane: 0, pinned: true, preview: false, folds: vec![[3, 9]], encoding: Some("windows-1254".into()), agent_session: None },
-                TabSession { kind: TabKind::Editor, path: None, cursor: 0, top_line: None, unsaved: Some("draft".into()), pane: 1, pinned: false, preview: true, folds: Vec::new(), encoding: None, agent_session: None },
+                TabSession { kind: TabKind::Editor, path: Some("/work/kuana/a.rs".into()), cursor: 12, top_line: Some(40), unsaved: None, pane: 0, pinned: true, preview: false, folds: vec![[3, 9]], encoding: Some("windows-1254".into()), agent_session: None, git_log_path: None, terminal_name: None, terminal_cwd: None },
+                TabSession { kind: TabKind::Editor, path: None, cursor: 0, top_line: None, unsaved: Some("draft".into()), pane: 1, pinned: false, preview: true, folds: Vec::new(), encoding: None, agent_session: None, git_log_path: None, terminal_name: None, terminal_cwd: None },
                 TabSession { kind: TabKind::MarkdownPreview, path: Some("/work/kuana/README.md".into()), pane: 1, ..TabSession::default() },
                 TabSession { kind: TabKind::Image, path: Some("/work/kuana/logo.png".into()), pane: 3, ..TabSession::default() },
+                TabSession { kind: TabKind::GitLog, git_log_path: Some("src/a.rs".into()), pane: 2, ..TabSession::default() },
+                TabSession { kind: TabKind::Terminal, terminal_name: Some("server".into()), terminal_cwd: Some("/work/kuana/web".into()), pane: 2, ..TabSession::default() },
             ],
             active: 1,
             layout: None,
@@ -733,8 +756,13 @@ mod tests {
         };
         let json = serde_json::to_string(&session).unwrap();
         assert_eq!(serde_json::from_str::<ProjectSession>(&json).unwrap(), session);
+        // Terminal tabs without a name or folder keep neither field.
+        let plain = serde_json::to_string(&TabSession { kind: TabKind::Terminal, ..TabSession::default() }).unwrap();
+        assert!(plain.contains(r#""kind":"terminal""#) && !plain.contains("terminal_name") && !plain.contains("terminal_cwd"), "{plain}");
         // Text tabs don't name their kind, as before there were others.
-        assert!(json.contains(r#""kind":"markdown_preview""#) && !json.contains(r#""kind":"editor""#));
+        assert!(json.contains(r#""kind":"markdown_preview""#) && json.contains(r#""kind":"git_log""#) && json.contains(r#""kind":"terminal""#) && !json.contains(r#""kind":"editor""#));
+        assert!(json.contains(r#""git_log_path":"src/a.rs""#));
+        assert!(json.contains(r#""terminal_name":"server""#) && json.contains(r#""terminal_cwd":"/work/kuana/web""#));
         // A member names its kind beside its share.
         assert!(json.contains(r#""panes":{"row":[{"share":0.4,"column":[{"share":0.5,"pane":{"active":0}}"#), "{json}");
         assert_eq!(session.pane_layout().map(|p| p.pane_count()), Some(4));
@@ -804,6 +832,18 @@ mod tests {
         assert!(json.contains(r#""panes":{"column":"#) && !json.contains("layout"), "{json}");
         let single = ProjectSession { layout: Some(PaneLayout { column: false, sizes: vec![1.], active: vec![0] }), ..ProjectSession::default() };
         assert_eq!(single.pane_layout(), None);
+    }
+
+    /// The Problems dock's visibility and height live in `state.json`; older
+    /// state without the height reads as unset.
+    #[test]
+    fn problems_dock_state_round_trips() {
+        let state = SessionState { show_problems: Some(true), problems_dock_height: Some(260.), ..Default::default() };
+        let json = serde_json::to_string(&state).unwrap();
+        assert!(json.contains(r#""show_problems":true"#) && json.contains(r#""problems_dock_height":260.0"#), "{json}");
+        assert_eq!(serde_json::from_str::<SessionState>(&json).unwrap(), state);
+        let old = read_lenient::<SessionState>(r#"{ "show_problems": true }"#).unwrap();
+        assert_eq!((old.show_problems, old.problems_dock_height), (Some(true), None));
     }
 
     /// A session written by another Kuana version still brings back its

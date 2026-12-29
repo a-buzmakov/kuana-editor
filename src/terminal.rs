@@ -342,6 +342,8 @@ impl TerminalView {
                 cx.emit(TerminalEvent::Failed(err.to_string()));
             }
         }
+        // The tab's title (or icon) may follow the shell's name or state.
+        cx.notify();
     }
 
     /// What a Run tab runs and how it went.
@@ -799,7 +801,7 @@ impl TerminalView {
             .gap_1()
             .p_1()
             .rounded(px(12.))
-            .bg(theme.elevated)
+            .bg(theme.elevated_surface())
             .border_1()
             .border_color(gpui::Hsla::from(theme.border).alpha(0.85))
             .shadow(crate::ui::soft_shadow(&theme, 2))
@@ -2254,7 +2256,7 @@ impl Render for TerminalView {
             .track_focus(&self.focus_handle)
             .relative()
             .size_full()
-            .bg(theme.background)
+            .bg(theme.content())
             .on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))
@@ -2745,6 +2747,39 @@ mod tests {
         assert_eq!(pieces(&cells, 2), [(0, "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}", false), (6, "=3", true)]);
         // The text a Run's problems are read from keeps them too.
         assert!(Output { term: Arc::new(FairMutex::new(term)), log: None }.text().starts_with("cafe\u{301} ok\n\u{2764}\u{fe0f}!\n"));
+    }
+
+    /// A shell tab saves its name and folder; a Run tab isn't kept, and both
+    /// show their state on the tab.
+    #[gpui::test]
+    fn terminal_tab_sessions_and_icons(cx: &mut gpui::TestAppContext) {
+        use crate::pane_item::{Item, Saving, TabIcon};
+        let terminal = cx.new(without_shell);
+        let icon = |cx: &App| terminal.read(cx).tab_icon(cx);
+        cx.update(|cx| {
+            assert!(matches!(icon(cx), TabIcon::Ui(Icon::Terminal)));
+            assert_eq!(terminal.read(cx).saving(), Saving::Nothing);
+            assert!(terminal.read(cx).path(cx).is_none());
+        });
+        terminal.update(cx, |t, cx| t.set_custom_title(Some("server".into()), cx));
+        cx.update(|cx| {
+            let (session, text) = terminal.read(cx).session(cx).expect("a shell tab is saved");
+            assert_eq!(session.kind, crate::state::TabKind::Terminal);
+            assert_eq!(session.terminal_name.as_deref(), Some("server"));
+            assert_eq!(session.terminal_cwd, Some(PathBuf::from("/")));
+            assert!(text.is_none());
+            assert_eq!(terminal.read(cx).tab_title(cx), "server");
+        });
+        let target = RunTarget { name: "Test".into(), command: "cargo test".into(), cwd: "/".into(), row: None, rows: 0..0, debug: None, test: None };
+        terminal.update(cx, |t, _| t.run = Some((target.clone(), RunState::Running)));
+        cx.update(|cx| {
+            assert!(matches!(icon(cx), TabIcon::Ui(Icon::Play)));
+            assert!(terminal.read(cx).session(cx).is_none());
+        });
+        terminal.update(cx, |t, _| t.run = Some((target.clone(), RunState::Exited(Some(0)))));
+        cx.update(|cx| assert!(matches!(icon(cx), TabIcon::Ui(Icon::CircleCheck))));
+        terminal.update(cx, |t, _| t.run = Some((target, RunState::Exited(Some(2)))));
+        cx.update(|cx| assert!(matches!(icon(cx), TabIcon::Ui(Icon::CircleX))));
     }
 
     #[test]

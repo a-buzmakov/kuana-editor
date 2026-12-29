@@ -4,6 +4,12 @@ members = ["crates/kuana-core", "crates/kuana-os", "crates/kuana-server"]
 # server builds with `-p kuana-server` (or `--workspace`).
 default-members = [".", "crates/kuana-core", "crates/kuana-os"]
 
+# The mysql crate carries one extra option: a TLS server name separate from
+# the TCP host, so a database through Kuana's local SSH tunnel still verifies
+# its own host name (and sends it as SNI). See `vendor/mysql/PATCH.md`.
+[patch.crates-io]
+mysql = { path = "vendor/mysql" }
+
 [workspace.package]
 edition = "2024"
 license = "MIT OR Apache-2.0"

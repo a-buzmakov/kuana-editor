@@ -1,5 +1,5 @@
 //! Zen mode (Toggle Zen Mode): everything but the editor goes (the activity
-//! bar, the sidebars, the bottom panels, the status bar, the editor's tabs
+//! bar, the sidebars, the Problems dock, the bottom panels, the status bar, the editor's tabs
 //! and breadcrumbs, editors' minimaps and line numbers) and a lone pane's
 //! text is centered, `zen_width` characters wide, full screen unless
 //! `zen_full_screen` is off. What it hid is kept in `Zen` and put back when
@@ -19,6 +19,7 @@ const ZEN_CHROME: f32 = 96.;
 /// What Zen mode hid, put back when it ends.
 pub(super) struct Zen {
     show_sidebar: bool,
+    problems: bool,
     second_view: Option<SidebarMode>,
     bottom: Option<BottomPanel>,
     /// Zen mode made the window full screen, so leaving it undoes just that.
@@ -39,8 +40,15 @@ impl Workspace {
             return;
         }
         let full_screen = Settings::get(cx).zen_full_screen() && !window.is_fullscreen();
-        self.zen = Some(Zen { show_sidebar: self.show_sidebar, second_view: self.second_view, bottom: self.bottom, full_screen });
+        self.zen = Some(Zen {
+            show_sidebar: self.show_sidebar,
+            problems: self.show_problems,
+            second_view: self.second_view,
+            bottom: self.bottom,
+            full_screen,
+        });
         self.show_sidebar = false;
+        self.show_problems = false;
         self.second_view = None;
         self.bottom = None;
         self.context_menu = None;
@@ -55,6 +63,7 @@ impl Workspace {
 
     fn leave_zen(&mut self, zen: Zen, window: &mut Window, cx: &mut Context<Self>) {
         self.show_sidebar = zen.show_sidebar;
+        self.show_problems = zen.problems;
         self.second_view = zen.second_view;
         self.bottom = zen.bottom;
         // Left full screen meanwhile (the window's green button): nothing to undo.
@@ -81,12 +90,13 @@ impl Workspace {
     }
 
     /// What to remember of the layout for the next launch (the sidebar, the
-    /// second sidebar's view, the bottom panel): Zen mode's hiding is for
-    /// this run only, so while it's on, the layout from before.
-    pub(super) fn layout_to_save(&self) -> (bool, Option<SidebarMode>, Option<BottomPanel>) {
+    /// Problems dock, the second sidebar's view, the bottom panel): Zen
+    /// mode's hiding is for this run only, so while it's on, the layout from
+    /// before.
+    pub(super) fn layout_to_save(&self) -> (bool, bool, Option<SidebarMode>, Option<BottomPanel>) {
         match &self.zen {
-            Some(zen) => (zen.show_sidebar, zen.second_view, zen.bottom),
-            None => (self.show_sidebar, self.second_view, self.bottom),
+            Some(zen) => (zen.show_sidebar, zen.problems, zen.second_view, zen.bottom),
+            None => (self.show_sidebar, self.show_problems, self.second_view, self.bottom),
         }
     }
 

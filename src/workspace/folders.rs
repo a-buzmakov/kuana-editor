@@ -1,5 +1,4 @@
-//! The project's folders (see `crate::project_folders` and
-//! `plans/multi-root.md`): Add Folder to Project…, Remove Folder from
+//! The project's folders (see `crate::project_folders`): Add Folder to Project…, Remove Folder from
 //! Project, and what follows a change of folders. Each folder brings its
 //! own scan, watching, ignore rules, language servers and project settings;
 //! its trust is asked for when it isn't trusted. The primary folder stays

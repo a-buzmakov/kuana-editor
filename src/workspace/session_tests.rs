@@ -271,3 +271,38 @@ fn a_preview_tab_comes_back_as_one(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(ws.tabs(cx), [["a.txt", "c.txt"]]);
 }
+
+/// Git Log tabs come back with the whole-log or file-history filter, even
+/// before a repository is found.
+#[gpui::test]
+fn git_log_tabs_come_back_with_their_filter(cx: &mut TestAppContext) {
+    harness::init(cx);
+    let project = TempProject::new(&[("a.txt", "a\n")]);
+    let session = crate::state::ProjectSession {
+        root: project.dir.clone(),
+        tabs: vec![
+            TabSession { kind: TabKind::GitLog, git_log_path: Some("src/a.rs".into()), ..TabSession::default() },
+            TabSession { kind: TabKind::GitLog, ..TabSession::default() },
+        ],
+        active: 0,
+        ..ProjectSession::default()
+    };
+    session.save().unwrap();
+
+    let ws = open(cx, &project);
+    let filters = ws.read(cx, |ws, cx| {
+        ws.git_logs(cx).into_iter().map(|log| log.read(cx).path_filter().map(str::to_string)).collect::<Vec<_>>()
+    });
+    assert_eq!(filters, [Some("src/a.rs".into()), None]);
+    let title = ws.read(cx, |ws, cx| ws.active_item(cx).map(|item| item.tab_title(cx)));
+    assert_eq!(title.as_deref(), Some("History · a.rs"));
+    close(ws, cx);
+
+    let saved = crate::state::ProjectSession::load(&project.dir).unwrap();
+    assert_eq!(saved.tabs.len(), 2);
+    assert_eq!(saved.tabs[0].kind, TabKind::GitLog);
+    assert_eq!(saved.tabs[0].git_log_path.as_deref(), Some("src/a.rs"));
+    assert_eq!(saved.tabs[1].kind, TabKind::GitLog);
+    assert_eq!(saved.tabs[1].git_log_path, None);
+    assert_eq!(saved.active, 0);
+}

@@ -17,6 +17,11 @@ on:
       tag:
         type: string
         required: true
+      ref:
+        description: Git ref to check out (the source commit for rolling main releases)
+        type: string
+        required: false
+        default: ""
       artifacts:
         description: Test the calling run's build-* artifacts instead of the release's assets
         type: boolean
@@ -72,7 +77,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ inputs.ref || env.TAG }}
       # A pattern, not a name: no match (the platform's build failed) isn't an error.
       - name: Download this run's build
         if: ${{ inputs.artifacts }}

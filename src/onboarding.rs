@@ -236,7 +236,7 @@ impl Onboarding {
             .child(option_rows(
                 vec![(
                     "Reduce visual effects",
-                    "Solid colors, and no shadows, glows or animations. Settings has a level in between.",
+                    "Solid colors (no frosted glass or gradients), and no shadows, glows or animations. Settings has a level in between.",
                     // On is the Minimal level (Settings → Appearance has Reduced too).
                     self.toggle(
                         "welcome-reduce-effects",
@@ -705,7 +705,7 @@ impl Render for Onboarding {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme.background)
+            .bg(theme.content())
             .child(column(top))
             .child(middle)
             .child(self.render_actions(window, &theme, cx))

@@ -1,9 +1,8 @@
-//! Agent sessions: Kuana's UI for coding agents (Claude, Codex, Gemini CLI,
-//! GitHub Copilot… over ACP, and Kuana's own agent), see `plans/ai.md`.
+//! Agent sessions: Kuana's UI for coding agents over ACP (OpenCode, Codex,
+//! Gemini CLI).
 
 pub mod checkpoints;
 pub mod history;
-pub mod kuana_agent;
 pub mod mcp;
 pub mod mentions;
 pub mod prompts;

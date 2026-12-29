@@ -6128,7 +6128,7 @@ impl Editor {
                 .right(px(28.))
                 .flex()
                 .flex_col()
-                .bg(theme.elevated)
+                .bg(theme.elevated_surface())
                 .border_1()
                 .border_color(Hsla::from(theme.border).alpha(0.85))
                 .rounded(px(10.))
@@ -6577,8 +6577,8 @@ impl Render for Editor {
             .key_context("Editor")
             .track_focus(&self.focus_handle)
             .map(|el| match self.mode {
-                EditorMode::Full if self.excerpt.is_some() => el.w_full().h(self.excerpt_height(cx)).bg(theme.background),
-                EditorMode::Full => el.size_full().bg(theme.background),
+                EditorMode::Full if self.excerpt.is_some() => el.w_full().h(self.excerpt_height(cx)).bg(theme.content()),
+                EditorMode::Full => el.size_full().bg(theme.content()),
                 EditorMode::SingleLine => el.w_full().h(px(20.)),
                 EditorMode::MultiLine => el.size_full(),
             })

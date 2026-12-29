@@ -1,6 +1,6 @@
 //! What a pane's tab shows: a text editor, an image, a Markdown preview, a
-//! Git / Local History diff, a multibuffer (excerpts of many files) or an
-//! agent session.
+//! Git / Local History diff, a multibuffer (excerpts of many files), an agent
+//! session, the Git Log or a terminal.
 //! Each kind is its own view implementing
 //! [`Item`], the surface the workspace needs to draw its tab, save, close
 //! and keep it in the session; [`PaneItem`] is the handle panes hold.
@@ -24,10 +24,12 @@ use crate::{
     diff_view::DiffView,
     editor::Editor,
     encoding::TextEncoding,
+    git_log::GitLog,
     image_view::ImageView,
     markdown_preview::MarkdownPreview,
     multibuffer::MultiBufferView,
     state::{TabKind, TabSession},
+    terminal::{RunState, TerminalView},
 };
 
 /// What Save and Save As do with an item.
@@ -233,6 +235,78 @@ impl Item for MultiBufferView {
     }
 }
 
+impl Item for GitLog {
+    fn tab_title(&self, _: &App) -> String {
+        match self.path_filter() {
+            Some(path) => format!("History · {}", path.rsplit('/').next().unwrap_or(path)),
+            None => "Git Log".into(),
+        }
+    }
+
+    fn path(&self, _: &App) -> Option<PathBuf> {
+        None
+    }
+
+    fn tab_icon(&self, _: &App) -> TabIcon {
+        TabIcon::Ui(Icon::GitCommit)
+    }
+
+    fn saving(&self) -> Saving {
+        Saving::Nothing
+    }
+
+    fn session(&self, _: &App) -> Option<(TabSession, Option<Rope>)> {
+        Some((
+            TabSession {
+                kind: TabKind::GitLog,
+                git_log_path: self.path_filter().map(str::to_string),
+                ..TabSession::default()
+            },
+            None,
+        ))
+    }
+}
+
+impl Item for TerminalView {
+    fn tab_title(&self, _: &App) -> String {
+        self.title().to_string()
+    }
+
+    fn path(&self, _: &App) -> Option<PathBuf> {
+        None
+    }
+
+    fn tab_icon(&self, _: &App) -> TabIcon {
+        match self.run().map(|(_, state)| *state) {
+            // A Run tab shows how its program is doing.
+            Some(RunState::Running) => TabIcon::Ui(Icon::Play),
+            Some(RunState::Exited(Some(0))) => TabIcon::Ui(Icon::CircleCheck),
+            Some(RunState::Exited(_)) => TabIcon::Ui(Icon::CircleX),
+            None => TabIcon::Ui(Icon::Terminal),
+        }
+    }
+
+    fn saving(&self) -> Saving {
+        Saving::Nothing
+    }
+
+    fn session(&self, _: &App) -> Option<(TabSession, Option<Rope>)> {
+        // A Run tab would run its program again; a shell comes back where it was.
+        if self.run().is_some() {
+            return None;
+        }
+        Some((
+            TabSession {
+                kind: TabKind::Terminal,
+                terminal_name: self.custom_title().map(|t| t.to_string()),
+                terminal_cwd: Some(self.current_dir()),
+                ..TabSession::default()
+            },
+            None,
+        ))
+    }
+}
+
 impl Item for SessionView {
     fn tab_title(&self, cx: &App) -> String {
         self.session.read(cx).title.clone()
@@ -295,6 +369,8 @@ pub enum PaneItem {
     Diff(Entity<DiffView>),
     Excerpts(Entity<MultiBufferView>),
     Agent(Entity<SessionView>),
+    GitLog(Entity<GitLog>),
+    Terminal(Entity<TerminalView>),
 }
 
 impl From<Entity<Editor>> for PaneItem {
@@ -321,6 +397,12 @@ impl From<Entity<DiffView>> for PaneItem {
     }
 }
 
+impl From<Entity<TerminalView>> for PaneItem {
+    fn from(terminal: Entity<TerminalView>) -> Self {
+        PaneItem::Terminal(terminal)
+    }
+}
+
 impl PaneItem {
     /// The view, as an [`Item`].
     pub fn read<'a>(&self, cx: &'a App) -> &'a dyn Item {
@@ -331,6 +413,8 @@ impl PaneItem {
             PaneItem::Diff(d) => d.read(cx),
             PaneItem::Excerpts(m) => m.read(cx),
             PaneItem::Agent(a) => a.read(cx),
+            PaneItem::GitLog(l) => l.read(cx),
+            PaneItem::Terminal(t) => t.read(cx),
         }
     }
 
@@ -342,6 +426,8 @@ impl PaneItem {
             PaneItem::Diff(d) => d.entity_id(),
             PaneItem::Excerpts(m) => m.entity_id(),
             PaneItem::Agent(a) => a.entity_id(),
+            PaneItem::GitLog(l) => l.entity_id(),
+            PaneItem::Terminal(t) => t.entity_id(),
         }
     }
 
@@ -380,6 +466,20 @@ impl PaneItem {
         }
     }
 
+    pub fn git_log(&self) -> Option<&Entity<GitLog>> {
+        match self {
+            PaneItem::GitLog(l) => Some(l),
+            _ => None,
+        }
+    }
+
+    pub fn terminal(&self) -> Option<&Entity<TerminalView>> {
+        match self {
+            PaneItem::Terminal(t) => Some(t),
+            _ => None,
+        }
+    }
+
     /// The file itself (a text editor, an image), not a view of it (a
     /// preview, a diff): opening the file finds it, Recent Files lists it.
     pub fn is_file(&self) -> bool {
@@ -401,6 +501,8 @@ impl PaneItem {
             PaneItem::Diff(d) => d.clone().into(),
             PaneItem::Excerpts(m) => m.clone().into(),
             PaneItem::Agent(a) => a.clone().into(),
+            PaneItem::GitLog(l) => l.clone().into(),
+            PaneItem::Terminal(t) => t.clone().into(),
         }
     }
 
@@ -446,6 +548,9 @@ impl PaneItem {
             PaneItem::Diff(d) => PaneItem::Diff(cx.new(|cx| DiffView::split_of(d, cx))),
             PaneItem::Excerpts(m) => PaneItem::Excerpts(cx.new(|cx| MultiBufferView::split_of(m, cx))),
             PaneItem::Agent(a) => PaneItem::Agent(cx.new(|cx| SessionView::split_of(a, cx))),
+            PaneItem::GitLog(l) => PaneItem::GitLog(cx.new(|cx| GitLog::split_of(l, cx))),
+            // A separate shell in the same folder; the two don't share a pty.
+            PaneItem::Terminal(t) => PaneItem::Terminal(TerminalView::create(t.read(cx).current_dir(), None, cx)),
         }
     }
 }

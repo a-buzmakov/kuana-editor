@@ -42,8 +42,6 @@ pub enum FromAgent {
     WaitForExit(schema::WaitForTerminalExitRequest, Responder),
     KillTerminal(schema::KillTerminalRequest, Responder),
     ReleaseTerminal(schema::ReleaseTerminalRequest, Responder),
-    /// An extension request (`_kuana/…`), for Kuana's own agent.
-    Ext { method: String, params: Value, responder: Responder },
 }
 
 /// Answers one request from the agent, once.
@@ -119,8 +117,8 @@ impl Agent {
         })
     }
 
-    /// An agent on the other end of `input` / `output` (Kuana's own agent,
-    /// tests), initialized.
+    /// An agent on the other end of `input` / `output` (tests), initialized.
+    #[cfg(test)]
     pub async fn connect(input: impl std::io::Read + Send + 'static, output: impl std::io::Write + Send + 'static) -> Result<(Agent, Events), String> {
         let (rpc, incoming) = Connection::start(input, output);
         Agent::initialize(rpc, incoming, None, Arc::default()).await.map_err(|(e, _)| e)
@@ -184,12 +182,6 @@ impl Agent {
             params["_meta"] = meta;
         }
         typed(self.rpc.request("session/load", params))
-    }
-
-    /// An extension request (`_<name>/…`) an agent serves beyond ACP, its
-    /// answer typed.
-    pub fn ext<T: DeserializeOwned>(&self, method: &str, params: Value) -> impl Future<Output = Result<T, RpcError>> + use<T> {
-        typed(self.rpc.request(method, params))
     }
 
     /// Sends a prompt; the future ends with the turn.
@@ -271,7 +263,6 @@ fn from_agent(rpc: &Connection, incoming: Incoming) -> Option<FromAgent> {
                 "terminal/wait_for_exit" => typed!(WaitForExit),
                 "terminal/kill" => typed!(KillTerminal),
                 "terminal/release" => typed!(ReleaseTerminal),
-                _ if method.starts_with("_kuana/") => Some(FromAgent::Ext { method, params, responder }),
                 _ => {
                     responder.err(RpcError::new(RpcError::METHOD_NOT_FOUND, format!("Kuana doesn't serve {method}")));
                     None

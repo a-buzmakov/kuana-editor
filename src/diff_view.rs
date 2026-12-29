@@ -879,7 +879,7 @@ impl Render for DiffView {
                 .w_full()
                 .pt_1()
                 .pb(px(10.))
-                .bg(theme.background);
+                .bg(theme.content());
                 div()
                     .relative()
                     .flex()
@@ -895,11 +895,14 @@ impl Render for DiffView {
 
         let elsewhere = self.render_elsewhere(&theme, window, cx);
         let width = self.width.clone();
+        // Frosted glass lets the pane island's surface show through; unchanged
+        // (the elevated surface) otherwise.
+        let root_bg: Hsla = if theme.glass { theme.content() } else { theme.elevated.into() };
         div()
             .relative()
             .flex()
             .flex_col()
-            .bg(theme.elevated)
+            .bg(root_bg)
             // It sits in a pane's island: follow the island's rounded corners
             // inside its inset.
             .rounded(px(crate::ui::area_radius(&theme) - crate::ui::area_inset(&theme)))
@@ -955,7 +958,7 @@ impl DiffView {
                     .min_h_0()
                     .p_3()
                     .rounded(px(8.))
-                    .bg(theme.background)
+                    .bg(theme.content())
                     .flex()
                     .items_center()
                     .justify_center()
@@ -964,7 +967,7 @@ impl DiffView {
                     .flex_1()
                     .min_h_0()
                     .rounded(px(8.))
-                    .bg(theme.background)
+                    .bg(theme.content())
                     .flex()
                     .items_center()
                     .justify_center()

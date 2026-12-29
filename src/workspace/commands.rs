@@ -159,9 +159,7 @@ impl Workspace {
         self.center = PaneTree::new(pane.clone());
         self.active_pane = pane;
         self.session_task = None;
-        self.terminals.update(cx, |p, cx| p.clear(cx));
         self.running.clear();
-        self.hide_bottom(BottomPanel::Terminal);
         if let Some((session, _)) = self.debug.take() {
             session.update(cx, |s, cx| s.stop(cx));
         }

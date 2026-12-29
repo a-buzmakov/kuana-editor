@@ -1,4 +1,4 @@
-//! Git across the project's folders (`plans/multi-root.md`, phase 2): each
+//! Git across the project's folders: each
 //! folder has a `GitStore` of its own, which finds the repository it's in.
 //! One of them is shown (`Workspace::git`): the Commit view, the branch, the
 //! log and Git operations are its. It follows the active file's repository,

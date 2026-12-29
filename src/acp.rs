@@ -1,9 +1,8 @@
 //! The Agent Client Protocol (https://agentclientprotocol.com), Kuana's side:
-//! the editor end of a connection to a coding agent (Claude, Codex, Gemini
-//! CLI, GitHub Copilot, OpenCode… and Kuana's own agent, in-process). One
-//! JSON-RPC object per line over the agent's stdio ([`rpc`]); typed with
-//! `agent-client-protocol-schema` ([`client`]). GPUI-free: the session views
-//! sit on top.
+//! the editor end of a connection to a coding agent (OpenCode, Codex, Gemini
+//! CLI). One JSON-RPC object per line over the agent's stdio ([`rpc`]); typed
+//! with `agent-client-protocol-schema` ([`client`]). GPUI-free: the session
+//! views sit on top.
 
 pub mod client;
 pub mod install;

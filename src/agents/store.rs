@@ -1,6 +1,6 @@
-//! The app's agents and sessions, one store for every window: the agents
-//! Kuana can run (its own and the ACP registry's), installs in progress, the
-//! sessions open now and the saved ones' summaries.
+//! The app's agents and sessions, one store for every window: the ACP
+//! registry's allowed agents, installs in progress, the sessions open now
+//! and the saved ones' summaries.
 
 use std::{collections::HashMap, path::Path};
 
@@ -8,12 +8,10 @@ use gpui::{App, AppContext as _, Context, Entity, Global, Subscription, Task};
 
 use super::{
     history,
-    session::{Launcher, Session, SessionEvent},
+    session::{Session, SessionEvent},
 };
-use crate::acp::{install, registry};
+use crate::acp::{self, install, registry};
 use crate::settings::Settings;
-
-pub const KUANA_AGENT: &str = "kuana";
 
 /// An agent the user can start a session with.
 #[derive(Clone, Debug, PartialEq)]
@@ -96,21 +94,13 @@ pub fn store(cx: &App) -> Option<Entity<AgentStore>> {
 }
 
 impl AgentStore {
-    /// Kuana's agent first, then the registry's, installed ones first.
+    /// The allowed registry agents that can be installed here, installed
+    /// ones first.
     pub fn choices(&self) -> Vec<AgentChoice> {
-        let mut choices = vec![AgentChoice {
-            id: KUANA_AGENT.into(),
-            name: "Kuana Agent".into(),
-            description: "Kuana's own agent, on the model you choose in Settings → AI".into(),
-            installed: true,
-            installing: false,
-            update: false,
-            error: None,
-        }];
-        let mut others: Vec<AgentChoice> = self
+        let mut choices: Vec<AgentChoice> = self
             .registry
             .iter()
-            .filter(|e| e.install_kind().is_some())
+            .filter(|e| registry::is_allowed(&e.id) && e.install_kind().is_some())
             .map(|e| AgentChoice {
                 id: e.id.clone(),
                 name: e.name.clone(),
@@ -121,15 +111,26 @@ impl AgentStore {
                 error: self.errors.get(&e.id).cloned(),
             })
             .collect();
-        others.sort_by(|a, b| b.installed.cmp(&a.installed).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-        choices.extend(others);
+        choices.sort_by(|a, b| b.installed.cmp(&a.installed).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
         choices
     }
 
+    pub fn has_choice(&self, id: &str) -> bool {
+        self.choices().iter().any(|c| c.id == id)
+    }
+
+    /// The agent New Agent Session uses when none was chosen yet: an
+    /// installed one, else the first allowed one.
+    pub fn default_agent(&self) -> Option<String> {
+        let choices = self.choices();
+        choices
+            .iter()
+            .find(|c| c.installed || install::installed(&c.id).is_some())
+            .or_else(|| choices.first())
+            .map(|c| c.id.clone())
+    }
+
     pub fn agent_name(&self, id: &str) -> String {
-        if id == KUANA_AGENT {
-            return "Kuana Agent".into();
-        }
         self.registry.iter().find(|e| e.id == id).map_or_else(|| id.to_string(), |e| e.name.clone())
     }
 
@@ -157,7 +158,7 @@ impl AgentStore {
     }
 
     /// Reads what's installed again (in the background).
-    /// The registry's agents and every folder in Kuana's agents folder, so
+    /// The registry's agents and every folder in the agents config folder, so
     /// what's installed is known before the registry is (offline too).
     fn refresh_installed(&mut self, cx: &mut Context<Self>) {
         let mut ids: Vec<String> = self.registry.iter().map(|e| e.id.clone()).collect();
@@ -210,18 +211,14 @@ impl AgentStore {
     }
 
     /// How a session with `agent` starts in `cwd`.
-    pub fn launcher(&self, agent: &str, cwd: &Path, cx: &App) -> Result<Launcher, String> {
-        if agent == KUANA_AGENT {
-            let settings = Settings::get(cx).ai.clone().unwrap_or_default();
-            return Ok(Launcher::Kuana(std::sync::Arc::new(move || settings.choice())));
-        }
+    pub fn launcher(&self, agent: &str, cwd: &Path) -> Result<acp::Launch, String> {
         let installed = install::installed(agent).ok_or_else(|| format!("{} isn't installed", self.agent_name(agent)))?;
-        install::launch(&installed, cwd).map(Launcher::Process)
+        install::launch(&installed, cwd)
     }
 
     /// A new session (not started until its first prompt).
     pub fn new_session(&mut self, agent: &str, cwd: &Path, cx: &mut Context<Self>) -> Result<Entity<Session>, String> {
-        let launcher = self.launcher(agent, cwd, cx)?;
+        let launcher = self.launcher(agent, cwd)?;
         let name = self.agent_name(agent);
         let session = cx.new(|_| Session::new(agent.to_string(), name, cwd.to_path_buf(), launcher));
         self.adopt(&session, cx);
@@ -232,7 +229,7 @@ impl AgentStore {
     /// worktree, or back in the project folder): its agent starts over there.
     pub fn move_session(&mut self, session: &Entity<Session>, cwd: std::path::PathBuf, worktree: Option<super::worktree::Worktree>, cx: &mut Context<Self>) -> Result<(), String> {
         let agent = session.read(cx).agent_id.clone();
-        let launcher = self.launcher(&agent, &cwd, cx)?;
+        let launcher = self.launcher(&agent, &cwd)?;
         session.update(cx, |s, cx| s.move_to(cwd, worktree, launcher, cx));
         cx.notify();
         Ok(())
@@ -252,12 +249,11 @@ impl AgentStore {
             return Some(session.clone());
         }
         let saved = history::load(id)?;
-        let launcher = match self.launcher(&saved.summary.agent, &saved.summary.cwd, cx) {
-            Ok(launcher) => launcher,
-            // Its agent is gone: the transcript still opens, Kuana's agent
-            // takes the next prompt.
-            Err(_) => self.launcher(KUANA_AGENT, &saved.summary.cwd, cx).ok()?,
-        };
+        // The removed built-in agent's saved sessions have no launcher.
+        if saved.summary.agent == history::RETIRED_AGENT {
+            return None;
+        }
+        let launcher = self.launcher(&saved.summary.agent, &saved.summary.cwd).ok()?;
         let session = cx.new(|_| Session::restored(saved, launcher));
         self.adopt(&session, cx);
         Some(session)
@@ -363,11 +359,6 @@ impl AgentStore {
     /// Deletes a session for good (a save still on its way is dropped:
     /// `history` remembers it's deleted).
     pub fn delete(&mut self, id: &str, cx: &mut Context<Self>) {
-        // Its agent's own id, which a session not saved yet knows only live.
-        let acp = self.sessions.iter().find(|s| s.read(cx).id == id).and_then(|s| s.read(cx).acp_session().map(str::to_string));
-        if let Some(acp) = acp {
-            super::kuana_agent::forget(&acp);
-        }
         self.release(id, false, cx);
         self.saved.retain(|s| s.id != id);
         let id = id.to_string();

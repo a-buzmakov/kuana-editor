@@ -1,5 +1,5 @@
-//! Keeps project-side code on the project's host (`crate::fs`, `crate::exec`;
-//! see `plans/remote-dev.md`): these modules' own code (their tests aside)
+//! Keeps project-side code on the project's host (`crate::fs`, `crate::exec`):
+//! these modules' own code (their tests aside)
 //! mustn't use `std::fs` or start programs with `std::process`, or a remote
 //! project would quietly read, write or run on this computer.
 

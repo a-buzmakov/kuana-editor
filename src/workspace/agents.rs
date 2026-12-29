@@ -2,15 +2,14 @@
 //! tabs, and what sessions ask of the workspace. Agents read files as the
 //! editor has them (unsaved edits included) and write through open documents
 //! (one undo step, saved, the text before kept in Local History and in the
-//! session's change log for Review / Reject). Kuana's own agent gets the
-//! problems Kuana shows through `_kuana/problems`.
+//! session's change log for Review / Reject).
 
 use super::*;
 use crate::acp::RpcError;
 use crate::agents::{
     session::{Before, ContextItem, Session, SessionEvent},
     sidebar::AgentsViewEvent,
-    store::{self, KUANA_AGENT},
+    store,
     view::{MenuKind, SessionView, SessionViewEvent},
 };
 use crate::diff_view::{Compared, DiffSource};
@@ -75,15 +74,15 @@ impl Workspace {
 
     /// Starts a session with `agent` in a tab (installing the agent first
     /// when it isn't yet).
-    pub(super) fn start_agent_session(&mut self, agent: String, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<SessionView>> {
+    pub(super) fn start_agent_session(&mut self, mut agent: String, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<SessionView>> {
         let store = store::store(cx)?;
         let cwd = self.agent_cwd(cx)?;
-        if agent == KUANA_AGENT
-            && let Err(why) = Settings::get(cx).ai.clone().unwrap_or_default().choice()
-        {
-            self.toast(ToastKind::Info, "Choose an AI model for Kuana Agent", Some(why), cx);
-            cx.defer(|cx| crate::preferences::open(Some(crate::preferences::Page::Ai), cx));
-            return None;
+        if !store.read(cx).has_choice(&agent) {
+            let Some(default) = store.read(cx).default_agent() else {
+                self.toast(ToastKind::Info, "No agent available", None, cx);
+                return None;
+            };
+            agent = default;
         }
         let choice = store.read(cx).choices().into_iter().find(|c| c.id == agent);
         if choice.as_ref().is_some_and(|c| !c.installed) {
@@ -254,7 +253,7 @@ impl Workspace {
                     Some(session) => {
                         self.open_session_view(session, window, cx);
                     }
-                    None => self.toast(ToastKind::Error, "Couldn't open the session", Some("Its saved file is gone or unreadable.".into()), cx),
+                    None => self.toast(ToastKind::Error, "Couldn't open the session", Some("Its saved file is gone or unreadable, or its agent isn't installed.".into()), cx),
                 }
             }
             AgentsViewEvent::Delete(id) => {
@@ -296,7 +295,7 @@ impl Workspace {
         }
     }
 
-    /// New Session: Kuana's agent, the installed ones, then ones to install.
+    /// New Session: the installed agents, then ones to install.
     pub(super) fn open_new_session_menu(&mut self, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(store) = store::store(cx) else { return };
         let choices = store.read(cx).choices();
@@ -385,7 +384,6 @@ impl Workspace {
             }),
             SessionViewEvent::RejectAll => self.reject_agent_changes(&session, window, cx),
             SessionViewEvent::RestoreTo(turn) => self.restore_agent_files(&session, *turn, window, cx),
-            SessionViewEvent::Resend { turn, text, context } => self.resend_agent_message(view, &session, *turn, text.clone(), context.clone(), window, cx),
             SessionViewEvent::RunCommand(command) => {
                 let cwd = session.read(cx).cwd.clone();
                 let first: String = command.lines().next().unwrap_or_default().chars().take(40).collect();
@@ -599,13 +597,6 @@ impl Workspace {
             // Where the write really lands decides whether it's in the project.
             SessionEvent::WriteFile { id, path, content } => self.agent_write(session, *id, resolve_agent_path(path), content.clone(), window, cx),
             SessionEvent::WillEdit { path, old, new } => self.agent_will_edit(session, resolve_agent_path(path), old.as_deref(), new.as_deref(), cx),
-            SessionEvent::Ext { id, method, params } => {
-                let result = match method.as_str() {
-                    "_kuana/problems" => Ok(self.agent_problems(params.get("path").and_then(Value::as_str).map(PathBuf::from), cx)),
-                    _ => Err(RpcError::new(RpcError::METHOD_NOT_FOUND, format!("Kuana doesn't serve {method}"))),
-                };
-                session.update(cx, |s, _| s.answer(*id, result));
-            }
             SessionEvent::RunSignIn { program, args, env, cwd } => {
                 let mut command = String::new();
                 for (name, value) in env {
@@ -798,7 +789,7 @@ impl Workspace {
         }
     }
 
-    /// The problems Kuana shows, for `_kuana/problems`.
+    /// The problems Kuana shows, as JSON for the Problems context item.
     fn agent_problems(&self, only: Option<PathBuf>, cx: &App) -> Value {
         let files = self.claude_diagnostics(only, cx);
         let mut problems = Vec::new();
@@ -869,44 +860,6 @@ impl Workspace {
                 } else {
                     ws.toast(ToastKind::Error, "Some files couldn't be put back", Some(failed.join("\n")), cx);
                 }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// An earlier message, edited and sent: the conversation goes back to
-    /// before it. When the agent changed files since, the user chooses
-    /// whether they go back too (Cancel keeps editing).
-    #[allow(clippy::too_many_arguments)]
-    fn resend_agent_message(&mut self, view: &Entity<SessionView>, session: &Entity<Session>, turn: usize, text: String, context: Vec<ContextItem>, window: &mut Window, cx: &mut Context<Self>) {
-        let files = session.read(cx).checkpoints.restore_to(turn);
-        if files.is_empty() {
-            session.update(cx, |s, cx| s.edit_and_send(turn, text, context, false, cx));
-            return;
-        }
-        let detail = files.iter().map(|(path, _)| format!("• {}", self.display_rel(path))).collect::<Vec<_>>().join("\n");
-        let count = format!("{} file{}", files.len(), if files.len() == 1 { "" } else { "s" });
-        let message = format!("The agent changed {count} after that message. Put them back as they were?");
-        let answer = window.prompt(gpui::PromptLevel::Info, &message, Some(&detail), &["Put Back and Send", "Keep Files and Send", "Cancel"], cx);
-        let (view, session) = (view.clone(), session.clone());
-        cx.spawn_in(window, async move |this, cx| {
-            let choice = answer.await.ok();
-            if choice == Some(0) {
-                let Ok(putting) = this.update_in(cx, |ws, window, cx| ws.put_back_files(files, window, cx)) else { return };
-                let failed = putting.await;
-                this.update(cx, |ws, cx| {
-                    if !failed.is_empty() {
-                        ws.toast(ToastKind::Error, "Some files couldn't be put back", Some(failed.join("\n")), cx);
-                    }
-                    session.update(cx, |s, cx| s.edit_and_send(turn, text, context, true, cx));
-                })
-                .ok();
-                return;
-            }
-            this.update(cx, |_, cx| match choice {
-                Some(1) => session.update(cx, |s, cx| s.edit_and_send(turn, text, context, false, cx)),
-                _ => view.update(cx, |v, cx| v.resume_editing(turn, &text, context, cx)),
             })
             .ok();
         })

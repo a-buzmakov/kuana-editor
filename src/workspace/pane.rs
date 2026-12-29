@@ -1,7 +1,7 @@
 //! A pane: tabs with their own strip above an island of the editor area. It
 //! keeps its tabs (the current one, pins, how each tab looks) and draws them;
 //! the workspace arranges panes, opens and closes tabs in them and answers
-//! what a pane reports (`PaneEvent`), like the terminal panel. What a pane
+//! what a pane reports (`PaneEvent`). What a pane
 //! shows of the workspace around it (the keyboard, the find bar) it's told
 //! through `set_chrome`.
 //!
@@ -217,6 +217,8 @@ impl Pane {
             PaneItem::Diff(diff) => cx.observe(diff, |pane, diff, cx| pane.look_changed(&PaneItem::Diff(diff), cx)),
             PaneItem::Excerpts(view) => cx.observe(view, |pane, view, cx| pane.look_changed(&PaneItem::Excerpts(view), cx)),
             PaneItem::Agent(view) => cx.observe(view, |pane, view, cx| pane.look_changed(&PaneItem::Agent(view), cx)),
+            PaneItem::GitLog(log) => cx.observe(log, |pane, log, cx| pane.look_changed(&PaneItem::GitLog(log), cx)),
+            PaneItem::Terminal(terminal) => cx.observe(terminal, |pane, terminal, cx| pane.look_changed(&PaneItem::Terminal(terminal), cx)),
         };
         self.observers.insert(id, observer);
         let current = self.tabs.get(self.active).cloned();
@@ -622,7 +624,7 @@ impl Pane {
             .px_3()
             .overflow_hidden()
             .whitespace_nowrap()
-            .bg(theme.background)
+            .bg(theme.content())
             .text_size(px(12.))
             .text_color(theme.text_dim);
         for part in parts {
@@ -683,7 +685,7 @@ impl Render for Pane {
                 .items_center()
                 .justify_center()
                 .gap_1()
-                .bg(theme.background)
+                .bg(theme.content())
                 .text_color(theme.text_dim)
                 .child("No open files")
                 .child(div().text_size(px(12.)).child("Open a file, or drag a tab here"))

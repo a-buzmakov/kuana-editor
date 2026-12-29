@@ -217,6 +217,30 @@ impl Workspace {
             actions.push(action);
         };
         let tab = |action: TabAction| Some(MenuAction::Tab(action, item.clone()));
+        if let Some(terminal) = item.terminal().cloned() {
+            let term = |action: TerminalTabAction| Some(MenuAction::TerminalTab(action, terminal.clone()));
+            add(MenuEntry::item("Rename…", Icon::Pencil), term(TerminalTabAction::Rename));
+            if terminal.read(cx).custom_title().is_some() {
+                add(MenuEntry::text("Reset Name"), term(TerminalTabAction::ResetName));
+            }
+            add(MenuEntry::text("Clear"), term(TerminalTabAction::Clear));
+            match terminal.read(cx).run().map(|(_, state)| *state) {
+                Some(RunState::Running) => {
+                    add(MenuEntry::item("Stop", Icon::Stop).shortcut(binding_label(&StopRun, window)), term(TerminalTabAction::Stop))
+                }
+                Some(RunState::Exited(_)) => add(MenuEntry::item("Rerun", Icon::Refresh), term(TerminalTabAction::Rerun)),
+                None => {}
+            }
+            add(
+                MenuEntry::item("New Terminal", Icon::Plus).shortcut(binding_label(&NewTerminal, window)),
+                term(TerminalTabAction::New),
+            );
+            add(
+                MenuEntry::item("Split Terminal", Icon::SplitRight).shortcut(binding_label(&SplitTerminal, window)),
+                term(TerminalTabAction::Split),
+            );
+            add(MenuEntry::Separator, None);
+        }
         add(MenuEntry::item("Close", Icon::X).shortcut(binding_label(&CloseTab, window)), tab(TabAction::Close));
         add(MenuEntry::text("Close Others"), tab(TabAction::CloseOthers));
         add(MenuEntry::text("Close All"), tab(TabAction::CloseAll));

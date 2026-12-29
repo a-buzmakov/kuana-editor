@@ -1,7 +1,7 @@
 //! The activity bar: a column on the sidebar's side, as in VS Code. The
 //! sidebar's views (Files, Commit) are vertical tabs at its top, the current
 //! one shaped like the editor's current tab turned on its side and joined to
-//! the sidebar's island; under them the bottom panels' toggles; at its foot
+//! the sidebar's island; under them the panels' toggles; at its foot
 //! Search Everywhere, Extensions and Settings. With `tools_location` set to
 //! the title bar there's no bar: the tools are at the title bar's end
 //! (`title_tools.rs`) and the views tabs along the sidebar's top
@@ -109,7 +109,7 @@ pub(super) enum Group {
     /// Run, Debug and, while something runs, Stop, for the selected run
     /// configuration (the last one launched); like JetBrains' run widget.
     Run,
-    /// The bottom panels' toggles.
+    /// The panels' toggles.
     Panel,
     /// The window's tools: Search Everywhere, Extensions, Settings.
     Window,
@@ -134,12 +134,14 @@ pub(super) fn fit_tools(tools: &[Tool], room: f32, button: f32) -> Vec<usize> {
 
 impl Workspace {
     /// The sidebar's side of the window, below the tab row: the activity bar
-    /// and, while it shows, the sidebar's island beside it.
+    /// and, while either shows, the sidebar view's island and the Problems
+    /// dock stacked in a column beside it.
     pub(super) fn render_sidebar_block(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let right = self.sidebar_on_right(cx);
-        let bar_room = self.bar_room(self.show_sidebar, cx);
-        let width = self.sidebar_block_width(self.show_sidebar, cx);
+        let column = self.show_sidebar || self.show_problems;
+        let bar_room = self.bar_room(column, cx);
+        let width = self.sidebar_block_width(column, cx);
         div()
             .relative()
             .flex()
@@ -156,7 +158,7 @@ impl Workspace {
                     // Classic without the sidebar: over the separator line
                     // beside the bar, which would run up the tab row (under the
                     // traffic lights) since nothing in the row sits beside it.
-                    .when(theme.classic && !self.show_sidebar, |el| {
+                    .when(theme.classic && !column, |el| {
                         el.w(px(width + 1.)).map(|el| if right { el.ml(px(-1.)) } else { el })
                     }),
             )
@@ -164,11 +166,17 @@ impl Workspace {
                 div()
                     .relative()
                     .flex()
+                    .flex_col()
                     .flex_1()
                     .min_h_0()
                     .map(|el| if right { el.pr(px(bar_room)) } else { el.pl(px(bar_room)) })
+                    .when(self.show_sidebar && self.show_problems, |el| el.gap(px(layout_gap(&theme))))
                     .when(self.show_sidebar, |el| el.child(self.render_sidebar(cx)))
-                    // After the island, so the current view's tab paints over its edge.
+                    // With the sidebar hidden the Problems dock keeps its place
+                    // at the bottom of the column.
+                    .when(self.show_problems && !self.show_sidebar, |el| el.child(div().flex_1().min_h_0()))
+                    .when(self.show_problems, |el| el.child(self.render_sidebar_problems(cx)))
+                    // After the islands, so the current view's tab paints over their edge.
                     .when(!tools_in_title_bar(cx), |el| {
                         el.child(
                             self.render_activity_bar(cx)
@@ -201,10 +209,11 @@ impl Workspace {
     }
 
     /// Whether the sidebar's side of the window has a block: always with the
-    /// activity bar, only while the sidebar shows without it.
+    /// activity bar, while the sidebar or Problems dock shows without it.
     pub(super) fn has_sidebar_block(&self, cx: &App) -> bool {
-        // Zen mode hides the activity bar, but the sidebar may be opened in it.
-        self.show_sidebar || (!tools_in_title_bar(cx) && self.zen.is_none())
+        // Zen mode hides the activity bar, but the sidebar or Problems dock
+        // may be opened in it.
+        self.show_sidebar || self.show_problems || (!tools_in_title_bar(cx) && self.zen.is_none())
     }
 
     /// The sidebar block's width, with the sidebar shown or not. Without it,
@@ -237,7 +246,7 @@ impl Workspace {
         } else if !self.has_sidebar_block(cx) {
             if theme.classic { 0. } else { GAP }
         } else {
-            self.sidebar_block_width(self.show_sidebar, cx) + crate::ui::layout_gap(theme)
+            self.sidebar_block_width(self.show_sidebar || self.show_problems, cx) + crate::ui::layout_gap(theme)
         }
     }
 
@@ -265,18 +274,6 @@ impl Workspace {
             .when(self.show_sidebar, |el| el.children(self.render_title_chips(room, false, window, cx)))
             .child(window_drag_area("sidebar-room").flex_1().min_w_0())
             .child(window_drag_area("sidebar-room-trail").flex_shrink_0().w(px(trail)))
-    }
-
-    /// Where the current view's tab joins the sidebar's island, so the
-    /// island's edge light starts under it; none without the activity bar.
-    pub(super) fn view_tab_joint(&self, cx: &App) -> Option<crate::ui::SideJoint> {
-        if tools_in_title_bar(cx) {
-            return None;
-        }
-        let index = self.all_views().iter().position(|mode| *mode == self.sidebar_mode).unwrap_or(0) as f32;
-        let bar = BarSize::of(cx);
-        let top = TAB_STRIP_INSET + index * (bar.row + bar.gap(Theme::get(cx)));
-        Some(crate::ui::SideJoint { right: self.sidebar_on_right(cx), below: top + bar.row + TAB_FOOT })
     }
 
     fn render_activity_bar(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -383,10 +380,11 @@ impl Workspace {
     }
 
     /// The bar's buttons other than the views, in their places' order at its
-    /// foot: the bottom panels' toggles (an open one lit; the less used ones
-    /// only while there's something for them: results, a repository, a debug
-    /// session), then Search Everywhere, Extensions and Settings (lit while its
-    /// page shows).
+    /// foot: the panels' toggles (Problems under the sidebar, the bottom
+    /// panels') and the terminal's (lit when active or open; the less used
+    /// ones only while there's something for them: results, a repository, a
+    /// debug session), then Search Everywhere, Extensions and Settings (lit
+    /// while its page shows).
     pub(super) fn activity_tools(&self, cx: &App) -> Vec<Tool> {
         let tool = |id, icon, label, on, group, priority, action: Box<dyn gpui::Action>, run| Tool {
             id,
@@ -416,11 +414,11 @@ impl Workspace {
             }
         }
         tools.extend([
-            tool("toggle-terminal", Icon::Terminal, "Terminal", self.shows(BottomPanel::Terminal), Group::Panel, 0, Box::new(ToggleTerminal), |ws, window, cx| {
-                // Lit, it hides the panel even while the editor has the keyboard.
-                ws.set_terminal_shown(!ws.shows(BottomPanel::Terminal), window, cx)
+            tool("toggle-terminal", Icon::Terminal, "Terminal", self.shows_terminal(cx), Group::Panel, 0, Box::new(ToggleTerminal), |ws, window, cx| {
+                // Lit, it switches away from the terminal tab.
+                ws.set_terminal_shown(!ws.shows_terminal(cx), window, cx)
             }),
-            tool("toggle-problems", Icon::PanelBottom, "Problems", self.shows(BottomPanel::Problems), Group::Panel, 2, Box::new(ToggleProblems), |ws, window, cx| {
+            tool("toggle-problems", Icon::PanelBottom, "Problems", self.show_problems, Group::Panel, 2, Box::new(ToggleProblems), |ws, window, cx| {
                 ws.toggle_problems(&ToggleProblems, window, cx)
             }),
         ]);
@@ -440,7 +438,8 @@ impl Workspace {
             }));
         }
         if self.has_repo(cx) {
-            tools.push(tool("toggle-git-log", Icon::GitCommit, "Git Log", self.shows(BottomPanel::GitLog), Group::Panel, 4, Box::new(ToggleGitLog), |ws, window, cx| {
+            let shown = matches!(self.active_item(cx), Some(PaneItem::GitLog(_)));
+            tools.push(tool("toggle-git-log", Icon::GitCommit, "Git Log", shown, Group::Panel, 4, Box::new(ToggleGitLog), |ws, window, cx| {
                 ws.toggle_git_log(&ToggleGitLog, window, cx)
             }));
         }
@@ -803,7 +802,7 @@ fn button_fill(id: SharedString, fill: (Hsla, Hsla), bar: BarSize, theme: &Theme
 /// set of pixel-snapped coordinates, as the editor's is. Classic: a rectangle
 /// that covers the separator, opening onto the sidebar.
 fn view_tab_shape(right: bool, bar: BarSize, theme: &Theme) -> AnyElement {
-    let island: Hsla = theme.background.into();
+    let island: Hsla = theme.surface();
     if theme.classic {
         return div()
             .absolute()

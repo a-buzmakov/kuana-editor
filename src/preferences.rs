@@ -12,8 +12,9 @@ pub use window::{Shown, open};
 use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Anchor, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
-    IntoElement, Pixels, Render, ScrollHandle, SharedString, Stateful, Subscription, Task, Window,
+    AnyElement, App, Bounds, ClickEvent, Anchor, Context, DispatchPhase, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, ScrollHandle, SharedString, Stateful,
+    Subscription, Task, Window,
     anchored, canvas, div, point, prelude::*, px, uniform_list,
 };
 use serde_json::{Value, json};
@@ -103,7 +104,7 @@ impl Page {
         match self {
             Page::Appearance => "Color themes for the whole window",
             Page::Editor => "Font, indentation and line wrapping",
-            Page::Ai => "The model Kuana's agent and AI features use, coding agents, suggestions",
+            Page::Ai => "The model AI features use, coding agents, suggestions",
             Page::Saving => "When files are saved and what saving does",
             Page::Languages => "Per-language options, language servers and formatters",
             Page::Extensions => "More languages, themes and snippets; Zed's extensions work too",
@@ -143,6 +144,7 @@ enum Setting {
     IconTheme,
     UiFontSize,
     VisualEffects,
+    GlassOpacity,
     UiStyle,
     SidebarDock,
     ToolsLocation,
@@ -200,12 +202,13 @@ enum Setting {
 }
 
 impl Setting {
-    const ALL: [Setting; 61] = [
+    const ALL: [Setting; 62] = [
         Setting::FollowSystemTheme,
         Setting::Theme,
         Setting::IconTheme,
         Setting::UiFontSize,
         Setting::VisualEffects,
+        Setting::GlassOpacity,
         Setting::UiStyle,
         Setting::SidebarDock,
         Setting::ToolsLocation,
@@ -271,7 +274,7 @@ impl Setting {
 
     fn page(self) -> Page {
         match self {
-            Setting::FollowSystemTheme | Setting::Theme | Setting::IconTheme | Setting::UiFontSize | Setting::VisualEffects | Setting::UiStyle | Setting::SidebarDock | Setting::ToolsLocation | Setting::ProjectAvatar | Setting::CompactActivityBar => Page::Appearance,
+            Setting::FollowSystemTheme | Setting::Theme | Setting::IconTheme | Setting::UiFontSize | Setting::VisualEffects | Setting::GlassOpacity | Setting::UiStyle | Setting::SidebarDock | Setting::ToolsLocation | Setting::ProjectAvatar | Setting::CompactActivityBar => Page::Appearance,
             Setting::ZenFullScreen | Setting::ZenWidth | Setting::ZenLineNumbers | Setting::ZenTabs => Page::Appearance,
             Setting::BaseKeymap => Page::Keymap,
             Setting::FontFamily | Setting::FontSize | Setting::LineHeight => Page::Editor,
@@ -301,7 +304,7 @@ impl Setting {
             Setting::FollowSystemTheme | Setting::Theme => "Theme",
             Setting::IconTheme => "File icons",
             Setting::UiFontSize => "Text",
-            Setting::VisualEffects => "Effects",
+            Setting::VisualEffects | Setting::GlassOpacity => "Effects",
             Setting::UiStyle | Setting::SidebarDock | Setting::ToolsLocation | Setting::ProjectAvatar | Setting::CompactActivityBar => "Layout",
             Setting::ZenFullScreen | Setting::ZenWidth | Setting::ZenLineNumbers | Setting::ZenTabs => "Zen mode",
             Setting::BaseKeymap => "Keymap",
@@ -340,6 +343,7 @@ impl Setting {
             Setting::Theme => "Theme",
             Setting::IconTheme => "Icon theme",
             Setting::VisualEffects => "Visual effects",
+            Setting::GlassOpacity => "Glass opacity",
             Setting::UiStyle => "Style",
             Setting::SidebarDock => "Sidebar position",
             Setting::ToolsLocation => "Tool buttons",
@@ -405,7 +409,8 @@ impl Setting {
             Setting::FollowSystemTheme => "Switches between a light and a dark theme with the system, without a restart. Pick one of each below.",
             Setting::Theme => "Add your own themes as .json files in the themes folder.",
             Setting::IconTheme => "File and folder icons. Extensions can add icon themes (Zed's work too).",
-            Setting::VisualEffects => "Reduced uses solid colors instead of gradients; Minimal also drops shadows, glows and animations.",
+            Setting::VisualEffects => "Full adds a subtle frosted-glass look in the Modern style; Reduced uses solid colors instead of gradients and glass; Minimal also drops shadows, glows and animations. How opaque the glass is can be set with Glass opacity below.",
+            Setting::GlassOpacity => "How opaque the frosted islands and chrome are, in percent (20 to 100). Lower is more see-through. Applies with Full visual effects in the Modern style.",
             Setting::UiStyle => "Modern floats rounded islands with browser-like tabs; Classic puts square areas side by side, separated by lines.",
             Setting::SidebarDock => "Which side of the editor the Files and Commit views sit on.",
             Setting::ToolsLocation => "Run, the panels' toggles, Search and Settings: on a bar beside the sidebar, or in a title bar of their own above the tabs, the sidebar's views then tabs like the editor's.",
@@ -487,7 +492,8 @@ impl Setting {
             Setting::FollowSystemTheme => "system os mode light dark automatic auto switch follow night day light_theme dark_theme",
             Setting::Theme => "color scheme dark light appearance",
             Setting::IconTheme => "icons file icons folder icon theme",
-            Setting::VisualEffects => "reduce simple simplify plain flat minimal gradient shadow glow animation transition motion effects decoration",
+            Setting::VisualEffects => "reduce simple simplify plain flat minimal gradient shadow glow animation transition motion effects decoration glass frosted blur translucent transparency",
+            Setting::GlassOpacity => "glass opacity frosted frost transparency translucent blur effects decoration",
             Setting::UiStyle => "style classic modern islands gaps padding borders separators lines tabs chrome flat simple compact layout look",
             Setting::SidebarDock => "sidebar side dock left right position move layout file tree project panel git commit",
             Setting::ToolsLocation => "tool buttons activity bar title bar header toolbar icons run debug search settings extensions panel toggles location top",
@@ -775,6 +781,13 @@ pub struct Preferences {
     language: Language,
     shell: Entity<Editor>,
     rulers: Entity<Editor>,
+    glass_opacity: Entity<Editor>,
+    /// The glass opacity slider's bounds, from its canvas prepaint.
+    glass_bounds: Rc<Cell<Bounds<Pixels>>>,
+    glass_dragging: bool,
+    glass_draft: Option<f32>,
+    /// Set around programmatic text-field updates so they don't schedule a commit.
+    glass_syncing: bool,
     todo_patterns: Entity<Editor>,
     server_command: Entity<Editor>,
     formatter_command: Entity<Editor>,
@@ -827,6 +840,7 @@ impl Preferences {
         let shell = cx.new(|cx| Editor::single_line(format!("{login_shell} (login shell)"), cx));
         let server_command = cx.new(|cx| Editor::single_line("Command and arguments", cx));
         let rulers = cx.new(|cx| Editor::single_line("None", cx));
+        let glass_opacity = cx.new(|cx| Editor::single_line("86", cx));
         let todo_patterns = cx.new(|cx| Editor::single_line(crate::todo::DEFAULT_PATTERNS.join(", "), cx));
         let formatter_command = cx.new(|cx| Editor::single_line("Command and arguments ({file} is the file's path)", cx));
         let keymap = cx.new(|cx| KeymapPage::new(window, cx));
@@ -861,7 +875,13 @@ impl Preferences {
         let settings = Settings::get(cx).clone();
         set_field(&shell, &settings.terminal_shell.as_deref().map(join_command).unwrap_or_default(), cx);
         set_field(&rulers, &rulers_text(settings.editor.rulers.as_deref()), cx);
+        set_field(&glass_opacity, &format_glass_opacity(settings.glass_opacity()), cx);
         set_field(&todo_patterns, &settings.todo_patterns.as_deref().unwrap_or_default().join(", "), cx);
+        subscriptions.push(cx.subscribe(&glass_opacity, |this, _, _: &EditorEvent, cx| {
+            if !this.glass_syncing {
+                this.schedule_commit(cx);
+            }
+        }));
         let mut this = Self {
             focus_handle: cx.focus_handle(),
             page,
@@ -881,6 +901,11 @@ impl Preferences {
             language: Language::JavaScript,
             shell,
             rulers,
+            glass_opacity,
+            glass_bounds: Default::default(),
+            glass_dragging: false,
+            glass_draft: None,
+            glass_syncing: false,
             todo_patterns,
             server_command,
             formatter_command,
@@ -1017,6 +1042,11 @@ impl Preferences {
         if key == "rulers" {
             set_field(&self.rulers, "", cx);
         }
+        if key == "glass_opacity" {
+            self.glass_dragging = false;
+            self.glass_draft = None;
+            self.set_glass_field(settings::DEFAULT_GLASS_OPACITY, cx);
+        }
         if key == "todo_patterns" {
             set_field(&self.todo_patterns, "", cx);
         }
@@ -1096,6 +1126,22 @@ impl Preferences {
             });
         }
 
+        if !self.glass_dragging {
+            let text = self.glass_opacity.read(cx).text(cx);
+            if let Some(value) = parse_glass_opacity(&text) {
+                if text != format_glass_opacity(value) {
+                    self.set_glass_field(value, cx);
+                }
+                if value == settings::DEFAULT_GLASS_OPACITY {
+                    if settings.glass_opacity.is_some() {
+                        results.push(Settings::remove("glass_opacity"));
+                    }
+                } else if settings.glass_opacity != Some(value) {
+                    results.push(Settings::set("glass_opacity", json!(value)));
+                }
+            }
+        }
+
         let language = self.language;
         for (tool, field) in [(Tool::Server, &self.server_command), (Tool::Formatter, &self.formatter_command)] {
             let configured = tool_value(&settings, tool, language);
@@ -1161,6 +1207,55 @@ impl Preferences {
         if !results.is_empty() {
             self.applied(results, cx);
         }
+    }
+
+    // ---- Glass opacity -------------------------------------------------------------
+
+    fn start_glass_drag(&mut self, value: f32, cx: &mut Context<Self>) {
+        self.glass_dragging = true;
+        self.set_glass_draft(value, cx);
+        cx.notify();
+    }
+
+    fn set_glass_draft(&mut self, value: f32, cx: &mut Context<Self>) {
+        if self.glass_draft == Some(value) {
+            return;
+        }
+        self.glass_draft = Some(value);
+        self.set_glass_field(value, cx);
+        // Preview while dragging; the release writes settings.json.
+        let mut theme = Theme::get(cx).clone();
+        theme.glass_opacity = value / 100.;
+        cx.set_global(theme);
+        cx.refresh_windows();
+        cx.notify();
+    }
+
+    fn finish_glass_drag(&mut self, cx: &mut Context<Self>) {
+        if !self.glass_dragging {
+            return;
+        }
+        self.glass_dragging = false;
+        let value = self.glass_draft.take().unwrap_or_else(|| Settings::get(cx).glass_opacity());
+        self.set_glass_field(value, cx);
+        self.set_or_default("glass_opacity", json!(value), json!(settings::DEFAULT_GLASS_OPACITY), cx);
+        if self.file_error.is_some() {
+            // The write failed: show what settings.json still has.
+            self.set_glass_field(Settings::get(cx).glass_opacity(), cx);
+            theme::apply_fonts(cx);
+        }
+        cx.notify();
+    }
+
+    /// Puts `value` in the text field without scheduling a commit.
+    fn set_glass_field(&mut self, value: f32, cx: &mut Context<Self>) {
+        let text = format_glass_opacity(value);
+        if self.glass_opacity.read(cx).text(cx) == text {
+            return;
+        }
+        self.glass_syncing = true;
+        set_field(&self.glass_opacity, &text, cx);
+        self.glass_syncing = false;
     }
 
     // ---- Extensions' settings ------------------------------------------------------
@@ -1791,6 +1886,106 @@ impl Preferences {
         self.body().children(groups).into_any_element()
     }
 
+    fn glass_slider(&self, value: f32, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::get(cx).clone();
+        let bounds_cell = self.glass_bounds.clone();
+        let weak = cx.entity().downgrade();
+        let dragging = self.glass_dragging;
+        let (min, max) = settings::GLASS_OPACITIES;
+        let ratio = ((value - min) / (max - min)).clamp(0., 1.);
+        let hover_bg = theme.hover;
+        let active_bg = theme.accent_soft;
+        let track_color = Hsla::from(theme.active);
+        let fill_color = Hsla::from(theme.accent);
+        let knob_fill = Hsla::from(theme.background);
+        let knob_border = Hsla::from(theme.accent);
+        div()
+            .id("pref-glass-opacity-slider")
+            .relative()
+            .w(px(160.))
+            .h(px(26.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .when(!dragging, |el| el.hover(move |s| s.bg(hover_bg)))
+            .when(dragging, |el| el.bg(active_bg))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    let value = glass_opacity_at(this.glass_bounds.get(), event.position.x);
+                    this.start_glass_drag(value, cx);
+                }),
+            )
+            .child(
+                canvas(
+                    move |bounds, _, _| bounds_cell.set(bounds),
+                    move |bounds, _, window, _| {
+                        let left = bounds.left() + px(GLASS_KNOB_RADIUS);
+                        let right = bounds.right() - px(GLASS_KNOB_RADIUS);
+                        let usable = (right - left).max(px(1.));
+                        let cy = bounds.center().y;
+                        let track = Bounds::new(point(left, cy - px(2.)), gpui::size(usable, px(4.)));
+                        window.paint_quad(gpui::fill(track, track_color).corner_radii(px(2.)));
+                        if ratio > 0. {
+                            let filled = Bounds::new(point(left, cy - px(2.)), gpui::size(usable * ratio, px(4.)));
+                            window.paint_quad(gpui::fill(filled, fill_color).corner_radii(px(2.)));
+                        }
+                        let knob_cx = left + usable * ratio;
+                        let knob = Bounds::new(
+                            point(knob_cx - px(GLASS_KNOB_RADIUS), cy - px(GLASS_KNOB_RADIUS)),
+                            gpui::size(px(GLASS_KNOB_RADIUS * 2.), px(GLASS_KNOB_RADIUS * 2.)),
+                        );
+                        window.paint_quad(gpui::quad(
+                            knob,
+                            px(GLASS_KNOB_RADIUS),
+                            knob_fill,
+                            gpui::Edges::all(px(2.)),
+                            knob_border,
+                            gpui::BorderStyle::Solid,
+                        ));
+                        let move_weak = weak.clone();
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                            if phase != DispatchPhase::Capture {
+                                return;
+                            }
+                            let Some(entity) = move_weak.upgrade() else {
+                                return;
+                            };
+                            entity.update(cx, |this, cx| {
+                                if !this.glass_dragging {
+                                    return;
+                                }
+                                if event.pressed_button == Some(MouseButton::Left) {
+                                    let value = glass_opacity_at(this.glass_bounds.get(), event.position.x);
+                                    this.set_glass_draft(value, cx);
+                                } else {
+                                    this.finish_glass_drag(cx);
+                                }
+                            });
+                        });
+                        let up_weak = weak.clone();
+                        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                            if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
+                                return;
+                            }
+                            let Some(entity) = up_weak.upgrade() else {
+                                return;
+                            };
+                            entity.update(cx, |this, cx| {
+                                if !this.glass_dragging {
+                                    return;
+                                }
+                                let value = glass_opacity_at(this.glass_bounds.get(), event.position.x);
+                                this.set_glass_draft(value, cx);
+                                this.finish_glass_drag(cx);
+                            });
+                        });
+                    },
+                )
+                .size_full(),
+            )
+            .into_any_element()
+    }
+
     fn render_setting(&mut self, setting: Setting, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::get(cx).clone();
         let settings = Settings::get(cx).clone();
@@ -1929,6 +2124,17 @@ impl Preferences {
                     this.menu = None;
                     this.write(Settings::set_visual_effects(VisualEffects::ALL[ix]), cx);
                 })
+            }
+            Setting::GlassOpacity => {
+                let value = self.glass_draft.unwrap_or_else(|| settings.glass_opacity());
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(self.glass_slider(value, cx))
+                    .child(div().w(px(70.)).flex().child(input_box(&self.glass_opacity, None, window, cx)))
+                    .child(div().text_color(theme.text_muted).child("%"))
+                    .into_any_element()
             }
             Setting::UiStyle => {
                 let current = settings.ui_style();
@@ -3281,6 +3487,7 @@ fn setting_key(setting: Setting) -> &'static str {
         Setting::HardTabs => "hard_tabs",
         Setting::IconTheme => "icon_theme",
         Setting::VisualEffects => "visual_effects",
+        Setting::GlassOpacity => "glass_opacity",
         Setting::UiStyle => "ui_style",
         Setting::SidebarDock => "sidebar_dock",
         Setting::ToolsLocation => "tools_location",
@@ -3466,6 +3673,37 @@ fn strings(items: &[Value]) -> Vec<String> {
 
 fn rulers_text(rulers: Option<&[usize]>) -> String {
     rulers.unwrap_or_default().iter().map(usize::to_string).collect::<Vec<_>>().join(", ")
+}
+
+/// Radius of the glass opacity slider's knob, in pixels.
+const GLASS_KNOB_RADIUS: f32 = 7.;
+
+/// The glass opacity (integer percent) at `x`, with the track inset by the knob.
+fn glass_opacity_at(bounds: Bounds<Pixels>, x: Pixels) -> f32 {
+    let left = bounds.left() + px(GLASS_KNOB_RADIUS);
+    let right = bounds.right() - px(GLASS_KNOB_RADIUS);
+    let usable = (right - left).max(px(1.));
+    let t = ((x - left) / usable).clamp(0., 1.);
+    let (min, max) = settings::GLASS_OPACITIES;
+    (min + t * (max - min)).round().clamp(min, max)
+}
+
+fn format_glass_opacity(value: f32) -> String {
+    format!("{}", (value * 100.).round() / 100.)
+}
+
+fn parse_glass_opacity(text: &str) -> Option<f32> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Some(settings::DEFAULT_GLASS_OPACITY);
+    }
+    let value: f32 = text.parse().ok()?;
+    if !value.is_finite() {
+        return None;
+    }
+    let (min, max) = settings::GLASS_OPACITIES;
+    let value = value.clamp(min, max);
+    Some((value * 100.).round() / 100.)
 }
 
 fn set_field(field: &Entity<Editor>, text: &str, cx: &mut App) {
@@ -3736,5 +3974,50 @@ mod tests {
         assert!(find("font").contains(&Setting::FontFamily) && find("font").contains(&Setting::LineHeight));
         assert_eq!(find("zsh"), vec![Setting::Shell, Setting::ShellIntegration]);
         assert!(find("nothing like this").is_empty());
+    }
+
+    #[test]
+    fn glass_opacity_slider_maps_x_to_percent() {
+        let bounds = Bounds::new(point(px(10.), px(0.)), gpui::size(px(160.), px(26.)));
+        assert_eq!(glass_opacity_at(bounds, bounds.left()), 20.);
+        assert_eq!(glass_opacity_at(bounds, bounds.right()), 100.);
+        assert_eq!(glass_opacity_at(bounds, bounds.left() + px(GLASS_KNOB_RADIUS)), 20.);
+        assert_eq!(glass_opacity_at(bounds, bounds.right() - px(GLASS_KNOB_RADIUS)), 100.);
+        let middle = bounds.left() + px(GLASS_KNOB_RADIUS) + (px(160.) - px(GLASS_KNOB_RADIUS * 2.)) / 2.;
+        assert_eq!(glass_opacity_at(bounds, middle), 60.);
+        assert_eq!(glass_opacity_at(bounds, px(-500.)), 20.);
+        assert_eq!(glass_opacity_at(bounds, px(500.)), 100.);
+        // 1% of the 80-point range rounds to the nearest whole percent.
+        let one_percent = bounds.left() + px(GLASS_KNOB_RADIUS) + (px(160.) - px(GLASS_KNOB_RADIUS * 2.)) * 0.01;
+        assert_eq!(glass_opacity_at(bounds, one_percent), 21.);
+        // A zero-width slider still clamps.
+        let tiny = Bounds::new(point(px(10.), px(0.)), gpui::size(px(0.), px(26.)));
+        assert_eq!(glass_opacity_at(tiny, px(10.)), 20.);
+        assert_eq!(glass_opacity_at(tiny, px(100.)), 100.);
+    }
+
+    #[test]
+    fn glass_opacity_text_parses_clamps_and_normalizes() {
+        assert_eq!(parse_glass_opacity(""), Some(86.));
+        assert_eq!(parse_glass_opacity("   "), Some(settings::DEFAULT_GLASS_OPACITY));
+        assert_eq!(parse_glass_opacity("72.5"), Some(72.5));
+        assert_eq!(parse_glass_opacity(" 72.5 "), Some(72.5));
+        assert_eq!(parse_glass_opacity("5"), Some(20.));
+        assert_eq!(parse_glass_opacity("500"), Some(100.));
+        assert_eq!(parse_glass_opacity("33.333"), Some(33.33));
+        assert_eq!(parse_glass_opacity("72.126"), Some(72.13));
+        assert_eq!(parse_glass_opacity("abc"), None);
+        assert_eq!(parse_glass_opacity("inf"), None);
+        assert_eq!(parse_glass_opacity("NaN"), None);
+    }
+
+    #[test]
+    fn glass_opacity_formatting_drops_trailing_zeros() {
+        assert_eq!(format_glass_opacity(86.), "86");
+        assert_eq!(format_glass_opacity(72.5), "72.5");
+        assert_eq!(format_glass_opacity(100.), "100");
+        assert_eq!(format_glass_opacity(20.), "20");
+        assert_eq!(format_glass_opacity(72.556), "72.56");
+        assert_eq!(format_glass_opacity(72.554), "72.55");
     }
 }

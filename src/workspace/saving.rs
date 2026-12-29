@@ -422,7 +422,12 @@ impl Workspace {
                             Some(Err(err)) => Err(err),
                             None => Ok(()),
                         },
-                        PaneItem::Preview(_) | PaneItem::Diff(_) | PaneItem::Excerpts(_) | PaneItem::Agent(_) => Ok(()),
+                        PaneItem::Preview(_)
+                        | PaneItem::Diff(_)
+                        | PaneItem::Excerpts(_)
+                        | PaneItem::Agent(_)
+                        | PaneItem::GitLog(_)
+                        | PaneItem::Terminal(_) => Ok(()),
                     };
                     if let Err(err) = result {
                         let _ = window.prompt(PromptLevel::Critical, "Couldn't save file", Some(&err.to_string()), &["OK"], cx);
@@ -452,6 +457,8 @@ impl Workspace {
             PaneItem::Diff(diff) => self.close_diff(diff, window, cx),
             PaneItem::Excerpts(view) => self.close_multibuffer(view, window, cx),
             PaneItem::Agent(view) => self.close_agent_tab(view, window, cx),
+            PaneItem::Terminal(terminal) => self.close_terminals(vec![terminal.clone()], window, cx),
+            PaneItem::GitLog(_) => self.remove_item(item, window, cx),
         }
     }
 
@@ -566,6 +573,7 @@ impl Workspace {
         if pane.read(cx).is_empty() {
             self.remove_pane(&pane);
         }
+        self.update_running(cx);
         self.schedule_session_save(cx);
         self.sync_previewed(cx);
         if self.items(cx).is_empty() {

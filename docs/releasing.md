@@ -2,7 +2,7 @@
 
 For maintainers: how a release is built, signed and published.
 
-Pushing a version tag builds and publishes a GitHub Release
+Pushing to `main` (a merge) or pushing a version tag builds and publishes a GitHub Release
 ([`.github/workflows/release.yml`](../.github/workflows/release.yml)):
 
 ```bash
@@ -11,14 +11,27 @@ git tag v0.2.0
 git push origin v0.2.0
 ```
 
+A push to `main` publishes a rolling release tagged `main-<first 12 characters of the commit>`
+with the Cargo.toml `version`, which stays the same between version bumps; `latest.json` includes
+the full commit and tag, so the updater offers it to builds of the same version from an earlier
+commit. It is a normal (non-prerelease) release, draft while tests and builds run, and once
+published becomes `/releases/latest` and deletes older `main-*` releases and tags (best-effort) so
+rolling releases don't pile up. A newer push to `main` cancels an older in-progress run; tag
+builds aren't cancelled. `workflow_dispatch` on `main` works the same way as a push; any other
+ref fails. Pushing a version tag keeps the stable release flow.
+
 The release gets a universal macOS `Kuana.app` (`.dmg` and `.zip`), a Windows installer
 (`-setup.exe`, per user, no admin rights; made with Inno Setup from
 [`scripts/kuana.iss`](../scripts/kuana.iss)) and `.zip`, and a Linux `.tar.gz`, each for x86_64 and
 aarch64 (built on GitHub's Arm runners, `windows-11-arm` and `ubuntu-22.04-arm`), plus `latest.json`
-(one archive per platform key, the keys `platform()` in `src/updater.rs` asks for), which the workflow signs with
+(version, commit, tag, and one archive per platform key, the keys `platform()` in
+`src/updater.rs` asks for), which the workflow signs with
 [minisign](https://jedisct1.github.io/minisign/) using the `MINISIGN_SECRET_KEY` repository
-secret. Tags with a hyphen (`v0.3.0-beta.1`) become pre-releases, which the updater skips.
-Before anything is published, the workflow runs the tagged commit's tests on all three platforms
+secret. For this fork the matching public key is in `src/updater.rs`; the secret is set on
+`a-buzmakov/kuana-editor` (keep a backup of the generated key pair, e.g. the secret key at
+`~/.minisign/kuana-release.key`). Tags with a hyphen (`v0.3.0-beta.1`) become pre-releases, which
+the updater skips; rolling `main-*` releases and non-hyphen tags are marked latest.
+Before anything is published, the workflow runs the release commit's tests on all three platforms
 (while the builds are made), and the [smoke test](../.github/workflows/smoke.yml) starts each
 platform's build and drives it through its main areas (`scripts/smoke.autopilot`), Linux under
 Xvfb with software Vulkan; its screenshots are the run's artifacts. Besides opening the pickers,
@@ -26,8 +39,10 @@ panels and a terminal, it types into a file, saves, closes and reopens it and sa
 [`scripts/smoke.sh`](../scripts/smoke.sh) checks the file on disk (with auto-save off, so it's
 Save that wrote it). If the tests or the smoke test fail, the release stays a draft, `latest.json`
 isn't written and no one is offered the update: when the runner was at fault, re-run the failed
-jobs and the release publishes; otherwise delete the draft and the tag, fix it and tag again. A
-platform whose build failed isn't smoke-tested and is left out of the release.
+jobs and the release publishes; otherwise delete the draft and the tag, fix it and tag again (for
+a rolling release, delete the draft and tag or just push the fix to `main`; the next published
+rolling release cleans up older `main-*` releases). A platform whose build failed isn't
+smoke-tested and is left out of the release.
 Run the smoke test by hand for any published tag from Actions → Smoke test.
 The binaries are built with Cargo.toml's `dist` profile (thin LTO and one codegen unit, as Zed's
 releases), which takes longer than `cargo build --release`; to try one locally,
@@ -45,8 +60,8 @@ Once a release is published, the workflow's `homebrew` job copies
 release's version and the SHA-256 of its macOS `.zip`, and pushes it. Change the cask in
 `scripts/kuana.rb`, not in the tap. It needs the `HOMEBREW_TAP_TOKEN` repository secret: a
 fine-grained token with read and write access to the tap's contents only. Without it, or for a
-pre-release or a release without a macOS build, the cask stays as it was. Once releases are
-notarized, remove the cask's Gatekeeper `caveats`.
+pre-release, a rolling `main-*` release, or a release without a macOS build, the cask stays as it
+was. Once releases are notarized, remove the cask's Gatekeeper `caveats`.
 
 ### Signing the macOS app
 

@@ -199,7 +199,7 @@ impl Render for MarkdownPreview {
             .track_focus(&self.focus_handle)
             .relative()
             .size_full()
-            .bg(theme.background)
+            .bg(theme.content())
             .child(
                 div()
                     .id("markdown-preview")

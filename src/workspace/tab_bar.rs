@@ -223,7 +223,7 @@ pub(super) fn tab_shape(
     if theme.classic {
         return classic_tab_shape(el, active, theme);
     }
-    let island: Hsla = theme.background.into();
+    let island: Hsla = theme.surface();
     if active {
         // Painted, not laid out: every edge comes from the same pixel-snapped
         // coordinates, so the outline and the feet meet exactly wherever the
@@ -322,7 +322,8 @@ pub(super) fn tab_shape(
 
 /// An inactive tab's fill under the pointer (Modern and Classic alike).
 pub(super) fn tab_hover_fill(theme: &Theme) -> Hsla {
-    Hsla::from(theme.panel).blend(Hsla::from(theme.text).alpha(0.07))
+    let base = if theme.glass { theme.chrome() } else { Hsla::from(theme.panel) };
+    base.blend(Hsla::from(theme.text).alpha(0.07)).alpha(base.a)
 }
 
 
@@ -332,7 +333,7 @@ pub(super) fn tab_hover_fill(theme: &Theme) -> Hsla {
 /// that fill, so the name doesn't look cut off under it. Shown whole at once,
 /// not faded in: a see-through button over the name is hard to make out.
 pub(super) fn tab_close(group: SharedString, active: bool, theme: &Theme, button: Stateful<gpui::Div>) -> gpui::Div {
-    let fill: Hsla = if active { theme.background.into() } else { tab_hover_fill(theme) };
+    let fill: Hsla = if active { theme.surface() } else { tab_hover_fill(theme) };
     div()
         .absolute()
         .top_0()
@@ -372,7 +373,7 @@ pub(super) fn tab_close(group: SharedString, active: bool, theme: &Theme, button
 /// Two filled circles, not one with a border: GPUI antialiases a rounded
 /// quad's fill and its border apart, and the fill showed past the ring.
 pub(super) fn tab_icon(icon: AnyElement, dirty: bool, active: bool, group: SharedString, theme: &Theme) -> gpui::Div {
-    let ring: Hsla = if active { theme.background.into() } else { theme.panel.into() };
+    let ring: Hsla = if active { theme.surface() } else { theme.chrome() };
     div().relative().flex_shrink_0().flex().items_center().child(icon).when(dirty, |el| {
         el.child(
             div()

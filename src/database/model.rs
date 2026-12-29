@@ -6,7 +6,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use gpui::{App, AppContext, Context, Entity, Global, Task};
 
-use super::{ColumnInfo, ConnectionConfig, DbObject, Subprogram, backend::Session};
+use super::{ColumnInfo, ConnectionConfig, DbKind, DbObject, SshAuth, Subprogram, backend::Session};
 
 pub enum Live {
     Connecting,
@@ -81,14 +81,21 @@ impl DbModel {
         self.connections.iter().filter(|c| self.is_connected(&c.id)).collect()
     }
 
-    /// Adds or replaces a connection, saving the list (and its password, when
-    /// it's to be kept). A changed connection disconnects. The task says
-    /// whether both were saved.
-    pub fn save(&mut self, config: ConnectionConfig, password: Option<String>, cx: &mut Context<Self>) -> Task<Result<(), String>> {
+    /// Adds or replaces a connection, saving the list (and its password and
+    /// SSH secret, when they're to be kept). A changed connection disconnects.
+    /// The task says whether all were saved.
+    pub fn save(&mut self, config: ConnectionConfig, password: Option<String>, ssh_secret: Option<String>, cx: &mut Context<Self>) -> Task<Result<(), String>> {
         let keychain = match (password, config.save_password) {
             (Some(password), true) => write_password(&config.id, Some(password), cx),
             (_, false) => write_password(&config.id, None, cx),
             _ => Task::ready(Ok(())),
+        };
+        let ssh_keychain = match (&config.ssh, ssh_secret.filter(|s| !s.is_empty())) {
+            (Some(ssh), secret) if ssh.save_secret && config.kind != DbKind::Sqlite => match secret {
+                Some(secret) => write_ssh_secret(&config.id, Some(secret), cx),
+                None => Task::ready(Ok(())),
+            },
+            _ => write_ssh_secret(&config.id, None, cx),
         };
         match self.connections.iter().position(|c| c.id == config.id) {
             Some(ix) => {
@@ -101,7 +108,7 @@ impl DbModel {
         }
         let saved = super::save_connections(&self.connections).map_err(|e| format!("Couldn't save the connections: {e}"));
         cx.notify();
-        both(keychain, saved, cx)
+        both(vec![keychain, ssh_keychain], saved, cx)
     }
 
     /// The password prompt's Save password: keeps `password` in the keychain
@@ -116,16 +123,34 @@ impl DbModel {
         }
         let saved = super::save_connections(&self.connections).map_err(|e| format!("Couldn't save the connections: {e}"));
         cx.notify();
-        both(keychain, saved, cx)
+        both(vec![keychain], saved, cx)
+    }
+
+    /// The SSH password prompt's Save SSH password: keeps `secret` in the
+    /// keychain (None: forgets it), without disconnecting.
+    pub fn keep_ssh_secret(&mut self, id: &str, secret: Option<&str>, cx: &mut Context<Self>) -> Task<Result<(), String>> {
+        if !self.connections.iter().any(|c| c.id == id) {
+            return Task::ready(Ok(()));
+        }
+        let keychain = write_ssh_secret(id, secret.map(str::to_string), cx);
+        if let Some(config) = self.connections.iter_mut().find(|c| c.id == id)
+            && let Some(ssh) = config.ssh.as_mut()
+        {
+            ssh.save_secret = secret.is_some();
+        }
+        let saved = super::save_connections(&self.connections).map_err(|e| format!("Couldn't save the connections: {e}"));
+        cx.notify();
+        both(vec![keychain], saved, cx)
     }
 
     pub fn remove(&mut self, id: &str, cx: &mut Context<Self>) -> Task<Result<(), String>> {
         self.forget(id);
         self.connections.retain(|c| c.id != id);
         let keychain = write_password(id, None, cx);
+        let ssh_keychain = write_ssh_secret(id, None, cx);
         let saved = super::save_connections(&self.connections).map_err(|e| format!("Couldn't save the connections: {e}"));
         cx.notify();
-        both(keychain, saved, cx)
+        both(vec![keychain, ssh_keychain], saved, cx)
     }
 
     /// Drops a connection's session and everything read through it.
@@ -157,9 +182,9 @@ impl DbModel {
         }
     }
 
-    /// Connects with `password`, else the saved one. Resolves with an error
-    /// to show (also kept in `live` as `Failed`).
-    pub fn connect(&mut self, id: &str, password: Option<String>, cx: &mut Context<Self>) -> Task<Result<(), String>> {
+    /// Connects with `password` and `ssh_secret`, else the saved ones.
+    /// Resolves with an error to show (also kept in `live` as `Failed`).
+    pub fn connect(&mut self, id: &str, password: Option<String>, ssh_secret: Option<String>, cx: &mut Context<Self>) -> Task<Result<(), String>> {
         let Some(config) = self.config(id).cloned() else { return Task::ready(Err("No such connection".into())) };
         // The saved one is read in the background: the keychain can wait
         // for the user to allow Kuana in. A SQLite file has none.
@@ -171,6 +196,26 @@ impl DbModel {
                 cx.background_executor().spawn(async move { super::saved_password(&id) })
             }
             None => return Task::ready(Err(NEEDS_PASSWORD.into())),
+        };
+        let tunnel = config.ssh.as_ref().filter(|_| config.kind != DbKind::Sqlite);
+        let ssh_required = tunnel.is_some_and(|ssh| matches!(ssh.auth, SshAuth::Password));
+        let ssh = match tunnel {
+            None => Task::ready(None),
+            Some(ssh) => {
+                if let Some(secret) = ssh_secret.filter(|s| !s.is_empty()) {
+                    super::note_ssh_secret(id, Some(secret.clone()));
+                    Task::ready(Some(secret))
+                } else if ssh.save_secret {
+                    let id = id.to_string();
+                    cx.background_executor().spawn(async move { super::saved_ssh_secret(&id) })
+                } else {
+                    let cached = super::cached_ssh_secret(id).flatten().filter(|s| !s.is_empty());
+                    if ssh_required && cached.is_none() {
+                        return Task::ready(Err(NEEDS_SSH_PASSWORD.into()));
+                    }
+                    Task::ready(cached)
+                }
+            }
         };
         self.live.insert(id.to_string(), Live::Connecting);
         cx.notify();
@@ -186,7 +231,18 @@ impl DbModel {
                 .ok();
                 return Err(NEEDS_PASSWORD.into());
             };
-            let connecting = Session::connect(&config, password);
+            let ssh_secret = ssh.await.filter(|s| !s.is_empty());
+            if ssh_required && ssh_secret.is_none() {
+                this.update(cx, |this, cx| {
+                    if matches!(this.live.get(&id), Some(Live::Connecting)) {
+                        this.live.remove(&id);
+                        cx.notify();
+                    }
+                })
+                .ok();
+                return Err(NEEDS_SSH_PASSWORD.into());
+            }
+            let connecting = Session::connect(&config, password, ssh_secret);
             let result = connecting.await.unwrap_or_else(|_| Err("The connection thread stopped".into()));
             this.update(cx, |this, cx| {
                 // Disconnected (or removed) meanwhile.
@@ -277,7 +333,6 @@ impl DbModel {
     }
 }
 
-/// `connect`'s error when there's no password to connect with.
 /// Notes `id`'s password (None: none) and writes it to the keychain in
 /// the background.
 fn write_password(id: &str, password: Option<String>, cx: &mut Context<DbModel>) -> Task<Result<(), String>> {
@@ -294,15 +349,35 @@ fn write_password(id: &str, password: Option<String>, cx: &mut Context<DbModel>)
     })
 }
 
-/// The keychain's write, then the connection list's result.
-fn both(keychain: Task<Result<(), String>>, saved: Result<(), String>, cx: &mut Context<DbModel>) -> Task<Result<(), String>> {
+/// Notes `id`'s SSH secret (None: none) and writes it to the keychain in the
+/// background.
+fn write_ssh_secret(id: &str, secret: Option<String>, cx: &mut Context<DbModel>) -> Task<Result<(), String>> {
+    super::note_ssh_secret(id, secret.clone());
+    let id = id.to_string();
     cx.background_executor().spawn(async move {
-        keychain.await?;
+        match secret {
+            Some(secret) => super::save_ssh_secret(&id, &secret).map_err(|e| format!("Couldn't save the SSH password: {e}")),
+            None => {
+                super::forget_ssh_secret(&id);
+                Ok(())
+            }
+        }
+    })
+}
+
+/// The keychain writes, then the connection list's result.
+fn both(keychain: Vec<Task<Result<(), String>>>, saved: Result<(), String>, cx: &mut Context<DbModel>) -> Task<Result<(), String>> {
+    cx.background_executor().spawn(async move {
+        for task in keychain {
+            task.await?;
+        }
         saved
     })
 }
 
 pub const NEEDS_PASSWORD: &str = "Enter the password to connect";
+/// `connect`'s error when the SSH tunnel needs a password and none is saved.
+pub const NEEDS_SSH_PASSWORD: &str = "Enter the SSH password to connect";
 
 fn loaded<T>(result: Result<T, String>) -> Loaded<T> {
     match result {

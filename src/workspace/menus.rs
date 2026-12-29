@@ -1,4 +1,4 @@
-//! Context menus: editor, Git panel files, tabs, terminal tabs, breakpoints.
+//! Context menus: editor, Git panel files, tabs, terminals, breakpoints.
 
 use super::*;
 use crate::context_menu::MenuBuilder;
@@ -37,7 +37,7 @@ impl Workspace {
         let agent_ready = model_ready
             || (show_ai
                 && crate::agents::store::store(cx).is_some_and(|store| {
-                    store.read(cx).choices().iter().any(|c| c.id != crate::agents::store::KUANA_AGENT && c.installed)
+                    store.read(cx).choices().iter().any(|c| c.installed)
                 }));
         let claude = show_ai && claude;
         let mut menu: MenuBuilder<MenuAction> = MenuBuilder::default();

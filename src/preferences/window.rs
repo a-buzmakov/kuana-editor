@@ -6,7 +6,7 @@
 
 use gpui::{
     Action, App, AppContext, Context, Entity, FocusHandle, Focusable, Global, IntoElement, ParentElement, Render,
-    Styled, Subscription, Task, TitlebarOptions, Window, WindowOptions, div, point, prelude::*, px, size,
+    Styled, Subscription, Task, TitlebarOptions, Window, WindowBackgroundAppearance, WindowOptions, div, point, prelude::*, px, size,
 };
 
 use super::{Page, Preferences, PreferencesEvent};
@@ -67,6 +67,7 @@ pub fn open(page: Option<Page>, cx: &mut App) {
         }),
         window_min_size: Some(min),
         app_id: Some("dev.kuana.editor".into()),
+        window_background: WindowBackgroundAppearance::Blurred,
         window_decorations: crate::window_frame::decorations(),
         ..Default::default()
     };

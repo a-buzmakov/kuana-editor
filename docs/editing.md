@@ -17,8 +17,9 @@ and Zed keymaps, Ctrl+K Ctrl+← off macOS).
 
 Right-click a tab for Close, Close Others, Close All, Close Tabs to the Right, Pin Tab and the
 split commands. Pinned tabs stay first, show a pin (click it to unpin) and are kept by Close
-Others / Close All. The panes, as rows and columns, their tabs, sizes and pins come back with the
-project.
+Others / Close All. Terminals are pane tabs too: drag, pin or split them like an editor's, and a
+tab whose shell exits closes by itself. The panes, as rows and columns, their tabs, sizes and pins
+come back with the project; terminal tabs come back in their folders (Run tabs don't).
 
 A click on a file in the tree opens it in a **preview tab**, its name in italics: clicking another
 file replaces it, so browsing a project leaves one tab per pane rather than a tab per file glanced
@@ -37,8 +38,8 @@ macOS) and Sublime Text's on ⌃⇧⌘F (Shift+F11); the JetBrains and Zed keyma
 it, so give it one in Settings → Keymap if you like.
 
 Move the pointer to the window's top for an **Exit Zen Mode** button, or toggle it again, to have
-everything back as it was. A panel or the sidebar can still be opened while it's on (the terminal,
-Problems, ⌘1); leaving Zen mode puts back the layout from before it. Quitting in Zen mode leaves
+everything back as it was. A panel, the sidebar or a terminal tab can still be opened while it's on
+(Problems, ⌘1); leaving Zen mode puts back the layout from before it. Quitting in Zen mode leaves
 nothing hidden for the next launch either.
 
 Settings → Appearance → Zen mode chooses whether it goes full screen (`zen_full_screen`), how wide
@@ -131,8 +132,8 @@ to GitHub, or to your model's provider, only then. The rest of this section is a
 Suggestions show with one caret and nothing selected, and in Vim mode only in Insert mode. On a line
 that soft wrap breaks, nothing shows until the caret is on a line that fits.
 
-For agents, Kuana has [agent sessions](ai.md#agent-sessions): Kuana's own agent, Claude, Codex,
-Gemini CLI and others in a tab beside your code. Agents you run in Kuana's terminal work too, and
+For agents, Kuana has [agent sessions](ai.md#agent-sessions): OpenCode, Codex or Gemini CLI from
+the ACP registry in a tab beside your code. Agents you run in Kuana's terminal work too, and
 Kuana picks up the files they change (the Git gutter and the Commit view show what they did, Local
 History undoes it). Claude Code and Gemini CLI go further: they connect to Kuana, as below.
 
@@ -440,13 +441,16 @@ using it:
 
 Kuana reopens the last project folder when started without arguments, lists the last ten
 folders under Recent Projects (shared by all windows; hover a welcome-screen row to remove it), and remembers
-panel sizes, whether the sidebar, Problems panel, terminal and Git log are open (all but the sidebar start
-closed the first time; without a project the sidebar is always closed), which sidebar view (Files or Commit) shows, the font zoom, the diff layout and the window's size and
-position (on the same display while it's connected, full screen included). This lives in
+panel sizes, the Problems dock's height under the sidebar, and whether the sidebar and Problems
+dock are open (the dock can stay open with the sidebar hidden; both start closed the first time;
+without a project the sidebar is always closed), which sidebar view (Files or Commit) shows, the
+font zoom, the diff layout and the window's size and position (on the same
+display while it's connected, full screen included). This lives in
 `state.json` next to `settings.json` in the config folder.
 
-Each project also reopens with the tabs it had, the active tab, each tab's caret and scroll
-position (a split of one file keeps both), the folders expanded in the file tree, breakpoints,
-bookmarks and the last run configuration. Unsaved edits
+Each project also reopens with the tabs it had (Git Log tabs come back with their file filter,
+terminal tabs with their names and folders), the active tab, each tab's caret and scroll position
+(a split of one file keeps both), the folders expanded in the file tree, breakpoints, bookmarks and
+the last run configuration. Unsaved edits
 are kept as well (like VS Code's hot exit) and undo goes back to the file's saved text. These
 live in `sessions/` in the config folder, one file per project.

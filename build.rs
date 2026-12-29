@@ -2,6 +2,7 @@ use std::process::Command;
 
 fn main() {
     commit();
+    release_tag();
 
     // Embed the app icon as resource 1, which GPUI loads for the window and taskbar.
     #[cfg(target_os = "windows")]
@@ -17,6 +18,17 @@ fn main() {
 fn git(args: &[&str]) -> Option<String> {
     let out = Command::new("git").args(args).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// The release tag the workflow builds for (`KUANA_RELEASE_TAG`), used by the
+/// updater to fetch matching release assets from rolling `main-*` releases.
+fn release_tag() {
+    println!("cargo:rerun-if-env-changed=KUANA_RELEASE_TAG");
+    if let Ok(tag) = std::env::var("KUANA_RELEASE_TAG")
+        && !tag.is_empty()
+    {
+        println!("cargo:rustc-env=KUANA_RELEASE_TAG={tag}");
+    }
 }
 
 /// The commit Kuana is built from, shown in About Kuana as `KUANA_COMMIT`. Nothing

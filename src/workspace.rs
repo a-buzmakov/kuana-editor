@@ -1,4 +1,4 @@
-//! The window's root view: title bar, file tree, tabs, problems panel and
+//! The window's root view: title bar, file tree, tabs, problems dock and
 //! status bar around the active editor.
 
 use crate::fs::PathExt as _;
@@ -15,7 +15,7 @@ use gpui::{
     CursorStyle, KeyDownEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, NavigationDirection,
     MouseUpEvent, PathPromptOptions, Pixels, PromptLevel, Render,
     SharedString, Stateful, StyleRefinement, Subscription, Task, TitlebarOptions, Window,
-    WindowBounds, WindowControlArea, WindowHandle, WindowOptions, actions, div, img, point,
+    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowHandle, WindowOptions, actions, div, img, point,
     prelude::*, px, relative, rgb, size,
 };
 
@@ -65,10 +65,7 @@ use crate::{
     picker::{ActionEntry, GoToLine as GoToLineModal, GoToLineEvent, LocationRow, Picker, PickerEvent, PickerMode},
     project_search::{ProjectSearch, ProjectSearchEvent},
     search::{SearchQuery},
-    state::{
-        FileBookmarks, FileBreakpoints, PaneNode, PaneShare, ProjectSession, SessionState, TabKind, TabSession, TerminalGroupSession, TerminalLayout, TerminalTabSession,
-        WindowPlacement,
-    },
+    state::{FileBookmarks, FileBreakpoints, PaneNode, PaneShare, ProjectSession, SessionState, TabKind, TabSession, WindowPlacement},
     syntax::Language,
     settings::{self, AutoSave, OpenFolderIn, Settings, StartupProblems},
     run::{self, DebugSpec, RunSelection, RunTarget},
@@ -135,7 +132,6 @@ mod suggestions;
 mod tab_bar;
 mod test_explorer;
 mod todo;
-mod terminal_panel;
 mod terminals;
 mod title_bar;
 mod title_tools;
@@ -159,7 +155,6 @@ use self::{
     pane::{Pane, PaneChrome, PaneEvent, file_drop_overlay},
     pane_tree::{Axis, Member, PaneTree, Side, SplitId, can_split, pane_toward},
     tab_bar::*,
-    terminal_panel::{TerminalPanel, TerminalPanelEvent},
     title_bar::*,
     welcome::*,
     windows::*,
@@ -338,7 +333,7 @@ actions!(
         ToggleDatabase,
         /// The Agents view in the sidebar (`workspace/agents.rs`).
         ToggleAgents,
-        /// A new session with the agent used last (Kuana Agent at first).
+        /// A new session with the agent used last (an installed one at first).
         NewAgentSession,
         /// The selection (or file) into an agent session's composer.
         AskAgent,
@@ -516,9 +511,11 @@ fn trash_name() -> &'static str {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Edge {
-    /// The Problems panel's top edge.
+    /// A bottom panel's top edge.
     Problems,
-    /// The file tree's right edge.
+    /// The Problems dock's top edge under the sidebar.
+    SidebarProblems,
+    /// The sidebar's edge toward the editor.
     Sidebar,
     /// The second sidebar's edge toward the editor.
     SecondSidebar,
@@ -603,11 +600,8 @@ enum GitPrompt {
 /// The panels the bottom area shows, one at a time.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum BottomPanel {
-    Problems,
     /// The Find panel (`results_panel`).
     Results,
-    Terminal,
-    GitLog,
     Debug,
     /// SQL results (`crate::database::results`).
     Database,
@@ -643,28 +637,6 @@ fn tabs_by_use(paths: &[Option<PathBuf>], active: usize, recent: &[PathBuf]) -> 
     let mut order: Vec<usize> = (0..paths.len()).collect();
     order.sort_by_key(|&ix| rank(ix));
     order
-}
-
-/// Terminal tabs shown together in the bottom panel; splitting the terminal
-/// adds a group beside it, like a pane.
-struct TerminalGroup {
-    tabs: Vec<Entity<TerminalView>>,
-    active: usize,
-}
-
-impl TerminalGroup {
-    fn new(terminal: Entity<TerminalView>) -> Self {
-        Self { tabs: vec![terminal], active: 0 }
-    }
-}
-
-/// Where `open_terminal` puts a new terminal.
-#[derive(Clone, Copy)]
-enum TerminalPlace {
-    /// A tab in a group: at `ix` (clamped), or after its tabs.
-    Tab { group: usize, ix: Option<usize> },
-    /// A group of its own right after this one (a split).
-    GroupAfter(usize),
 }
 
 /// A tab being dragged to a new place or pane.
@@ -715,8 +687,6 @@ enum MenuAction {
     Venv(Option<crate::python::Choice>),
     /// Status bar: pick a venv folder.
     ChooseVenv,
-    /// A terminal tab from its strip's overflow menu.
-    Terminal(Entity<TerminalView>),
     /// A terminal tab's or its output's right-click menu.
     TerminalTab(TerminalTabAction, Entity<TerminalView>),
     /// Status bar: a file changed without a tab.
@@ -743,10 +713,6 @@ enum TerminalTabAction {
     Stop,
     New,
     Split,
-    Close,
-    CloseOthers,
-    CloseToTheRight,
-    CloseAll,
 }
 
 /// What the breakpoint menu does with a row's breakpoint.
@@ -772,7 +738,6 @@ impl Clone for MenuAction {
             MenuAction::Venv(choice) => MenuAction::Venv(choice.clone()),
             MenuAction::ShowRepository(store) => MenuAction::ShowRepository(store.clone()),
             MenuAction::ChooseVenv => MenuAction::ChooseVenv,
-            MenuAction::Terminal(terminal) => MenuAction::Terminal(terminal.clone()),
             MenuAction::TerminalTab(action, terminal) => MenuAction::TerminalTab(*action, terminal.clone()),
             MenuAction::OpenFile(path) => MenuAction::OpenFile(path.clone()),
             MenuAction::SaveBackground => MenuAction::SaveBackground,
@@ -863,11 +828,15 @@ const TAB_STRIP_INSET: f32 = crate::ui::ISLAND_RADIUS + TAB_FOOT;
 const TITLE_END_GAP: f32 = 10.0;
 /// The sidebar's narrowest: a file tree that's still usable.
 const SIDEBAR_MIN_WIDTH: f32 = 160.0;
+/// The Problems dock's height when first shown, and its limits.
+const SIDEBAR_PROBLEMS_DEFAULT_HEIGHT: f32 = 220.0;
+const SIDEBAR_PROBLEMS_MIN_HEIGHT: f32 = 90.0;
+const SIDEBAR_PROBLEMS_MAX_HEIGHT: f32 = 4000.0;
+/// What the sidebar view keeps above a tall Problems dock: a few rows.
+const SIDEBAR_BODY_MIN_HEIGHT: f32 = 120.0;
 /// What a bottom panel leaves the editor above it: its tab strip and a few lines.
 const EDITOR_MIN_HEIGHT: f32 = 140.0;
 
-/// A terminal strip's buttons (+, split, hide), each with its margin.
-const TERMINAL_BUTTON: f32 = 28.0;
 /// Tab widths when they don't all fit (see `fit_tabs`).
 /// Below this, a name is too short to read: inactive tabs show only their icon.
 const TAB_NAMED_MIN: f32 = 96.0;
@@ -906,6 +875,9 @@ pub struct Workspace {
     /// What each pane reports (see `PaneEvent`), dropped with the pane.
     pane_subscriptions: HashMap<EntityId, Subscription>,
     show_sidebar: bool,
+    /// Whether the Problems dock under the sidebar shows (independently of
+    /// `show_sidebar`).
+    show_problems: bool,
     /// Where the title bar's lead ends and its trail starts, in window x, as
     /// last drawn: the top panes' tab strips keep clear of them (`PaneChrome::title_ends`).
     title_ends: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
@@ -919,7 +891,8 @@ pub struct Workspace {
     activity_width: f32,
     /// What the bottom area shows; its height is `problems_height`.
     bottom: Option<BottomPanel>,
-    /// Height of the bottom panel (Problems or Terminal; one shows at a time).
+    /// Height of the bottom panel (one shows at a time: Results, Debug,
+    /// Database or Extension).
     problems_height: Pixels,
 
     /// For Rerun.
@@ -935,9 +908,8 @@ pub struct Workspace {
     /// bar's configuration button (true), or the activity bar's Run.
     run_button_bounds: std::rc::Rc<std::cell::Cell<Option<(Bounds<Pixels>, bool)>>>,
     /// Run tabs still running: their configurations' names and commands.
-    /// Kept from the terminal panel's events, so drawing the run widget
-    /// reads no terminal: one printing would redraw the window at every
-    /// batch, its panel closed or its tab out of sight.
+    /// Kept from the terminals' events, so drawing the run widget reads no
+    /// terminal: one printing would redraw the window at every batch.
     running: Vec<(String, String)>,
     /// The debug session is on (not ended), kept from its events likewise.
     debug_active: bool,
@@ -966,6 +938,8 @@ pub struct Workspace {
     /// files like it, for the toast's Always.
     always_language: Option<(Language, String)>,
     sidebar_width: Pixels,
+    /// Height of the Problems dock below the sidebar view.
+    sidebar_problems_height: Pixels,
     /// The panel edge being dragged, if any.
     resizing: Option<Resize>,
     window_title: String,
@@ -1061,8 +1035,6 @@ pub struct Workspace {
     agents: agent_ide::AgentBridges,
     /// The Files view.
     tree: Entity<ProjectTree>,
-    /// The shells in the bottom area.
-    terminals: Entity<TerminalPanel>,
     /// The active file's problems and the last Run's.
     problems: Entity<ProblemsPanel>,
     /// The Find panel: Find Usages' results.
@@ -1076,7 +1048,6 @@ pub struct Workspace {
     /// (given to every editor), and the last test run, for Rerun Failed.
     test_statuses: Arc<crate::test_run::Statuses>,
     last_tests: Option<(RunTarget, crate::test_run::TestRun)>,
-    git_log: Entity<GitLog>,
     /// The diff tab opened from the Push window: closing it while it's still
     /// the current tab brings that window forward again.
     diff_return: Option<gpui::EntityId>,
@@ -1217,6 +1188,17 @@ impl Workspace {
         self.bottom = if self.shows(panel) { None } else { Some(panel) };
     }
 
+    /// Shows or hides the Problems dock under the sidebar, independently of
+    /// whether the sidebar view itself shows.
+    pub(super) fn set_problems_shown(&mut self, show: bool, cx: &mut Context<Self>) {
+        if self.show_problems == show {
+            return;
+        }
+        self.show_problems = show;
+        self.save_state(cx);
+        cx.notify();
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
@@ -1288,42 +1270,10 @@ impl Workspace {
                 cx.notify();
             }
         });
-        let terminals = cx.new(|_| TerminalPanel::new());
-        let terminals_subscription = cx.subscribe_in(&terminals, window, |ws, _, event: &TerminalPanelEvent, window, cx| match event {
-            TerminalPanelEvent::OpenFile { path, line, column } => ws.open_at(path.clone(), *line, *column, window, cx),
-            TerminalPanelEvent::RunExited(terminal) => ws.collect_run_problems(terminal, cx),
-            TerminalPanelEvent::RunsChanged => ws.update_running(cx),
-            TerminalPanelEvent::Close(terminal) => ws.close_terminals(vec![terminal.clone()], window, cx),
-            TerminalPanelEvent::Exited(terminal) => ws.remove_terminal(terminal, window, cx),
-            TerminalPanelEvent::Failed(terminal, error) => ws.terminal_failed(terminal, error.clone(), window, cx),
-            TerminalPanelEvent::TabMenu { terminal, position } => ws.open_terminal_tab_menu(terminal.clone(), *position, window, cx),
-            TerminalPanelEvent::ContextMenu { terminal, position } => ws.open_terminal_menu(terminal.clone(), *position, window, cx),
-            TerminalPanelEvent::Overflow { terminals, position } => {
-                let entries = terminals.iter().map(|(_, name)| MenuEntry::item(name.clone(), Icon::Terminal)).collect();
-                let actions = terminals.iter().map(|(t, _)| Some(MenuAction::Terminal(t.clone()))).collect();
-                ws.show_context_menu(entries, actions, *position, None, window, cx);
-            }
-            TerminalPanelEvent::New(group) => {
-                ws.terminals.update(cx, |p, _| p.set_active_group(*group));
-                ws.new_terminal(&NewTerminal, window, cx);
-            }
-            TerminalPanelEvent::Split(group) => {
-                ws.terminals.update(cx, |p, _| p.set_active_group(*group));
-                ws.split_terminal(&SplitTerminal, window, cx);
-            }
-            TerminalPanelEvent::Hide => {
-                ws.hide_bottom(BottomPanel::Terminal);
-                ws.focus_active(window, cx);
-                ws.save_state(cx);
-                ws.schedule_session_save(cx);
-                cx.notify();
-            }
-            TerminalPanelEvent::Activated => ws.schedule_session_save(cx),
-        });
         let problems = cx.new(|_| ProblemsPanel::new());
         let problems_subscription = cx.subscribe_in(&problems, window, |ws, _, event: &ProblemsEvent, window, cx| match event {
             ProblemsEvent::Open { path, line, column } => ws.open_at(path.clone(), Some(*line), *column, window, cx),
-            ProblemsEvent::Close => ws.toggle_problems(&ToggleProblems, window, cx),
+            ProblemsEvent::Close => ws.set_problems_shown(false, cx),
             ProblemsEvent::OpenInEditor => ws.problems_in_editor(&ProblemsInEditor, window, cx),
         });
         let results = cx.new(ResultsPanel::new);
@@ -1357,19 +1307,6 @@ impl Workspace {
         let store_subscription = cx.subscribe_in(&git, window, Self::on_git_event);
         // What the chrome shows of it (branch, counts, progress) is read in render.
         let store_observation = cx.observe(&git, |_, _, cx| cx.notify());
-        let git_log = cx.new(GitLog::new);
-        let log_subscription = cx.subscribe_in(&git_log, window, |ws, _, event: &GitLogEvent, window, cx| match event {
-            GitLogEvent::OpenDiff(source) => {
-                ws.show_diff(source.clone(), window, cx);
-            }
-            GitLogEvent::Menu { entry, position } => ws.open_commit_menu(entry.clone(), *position, window, cx),
-            GitLogEvent::Close => {
-                ws.hide_bottom(BottomPanel::GitLog);
-                ws.focus_active(window, cx);
-                ws.save_state(cx);
-                cx.notify();
-            }
-        });
         // Keep Git state fresh: when the window regains focus, and every few seconds.
         // Leaving the window saves edits, like VS Code.
         let activation = cx.observe_window_activation(window, |ws, window, cx| {
@@ -1508,6 +1445,13 @@ impl Workspace {
         .detach();
         let pane = cx.new(|_| Pane::new());
         let pane_subscriptions = HashMap::from([(pane.entity_id(), cx.subscribe_in(&pane, window, Self::on_pane_event))]);
+        let last_agent = {
+            let store = crate::agents::store::store(cx);
+            let stored = state.last_agent.clone().filter(|id| store.as_ref().is_some_and(|s| s.read(cx).has_choice(id)));
+            stored
+                .or_else(|| store.and_then(|s| s.read(cx).default_agent()))
+                .unwrap_or_else(|| crate::acp::registry::ALLOWED[0].to_string())
+        };
         let mut this = Self {
             focus_handle,
             file_history: Default::default(),
@@ -1519,20 +1463,13 @@ impl Workspace {
             // Without a project there's nothing to browse; opening one shows
             // the sidebar as it was left (see `set_root`).
             show_sidebar: false,
+            show_problems: state.show_problems.unwrap_or(false),
             title_ends: Default::default(),
             title_lead: Default::default(),
             viewport: window.viewport_size(),
             activity_width: activity_bar::BarSize::shown_width(cx),
-            // One panel at a time; the terminal wins, as it always opened over the others.
-            bottom: if state.show_terminal.unwrap_or(false) {
-                Some(BottomPanel::Terminal)
-            } else if state.show_problems.unwrap_or(false) {
-                Some(BottomPanel::Problems)
-            } else if state.show_git_log.unwrap_or(false) {
-                Some(BottomPanel::GitLog)
-            } else {
-                None
-            },
+            // One panel at a time.
+            bottom: None,
             // Closed unless it was open when the window last closed.
 
             last_run: None,
@@ -1556,6 +1493,10 @@ impl Workspace {
             always_language: None,
             problems_height: px(state.problems_height.unwrap_or(200.).clamp(90., 4000.)),
             sidebar_width: px(state.sidebar_width.unwrap_or(250.).clamp(SIDEBAR_MIN_WIDTH, 4000.)),
+            sidebar_problems_height: px(state
+                .problems_dock_height
+                .unwrap_or(SIDEBAR_PROBLEMS_DEFAULT_HEIGHT)
+                .clamp(SIDEBAR_PROBLEMS_MIN_HEIGHT, SIDEBAR_PROBLEMS_MAX_HEIGHT)),
             resizing: None,
             window_title: String::new(),
             find_bar,
@@ -1593,7 +1534,7 @@ impl Workspace {
             agents_view,
             agent_tabs: HashMap::new(),
             agent_sessions: HashMap::new(),
-            last_agent: SessionState::load().last_agent.unwrap_or_else(|| crate::agents::store::KUANA_AGENT.to_string()),
+            last_agent,
             commit_draft: None,
             db_results,
             db_run: None,
@@ -1608,14 +1549,12 @@ impl Workspace {
             ext_runtime: extension_ui::ExtensionRuntime::for_window(cx.entity_id().as_u64()),
             agents: Default::default(),
             tree,
-            terminals,
             problems,
             results,
             has_results: false,
             live_problems: None,
             test_statuses: Arc::default(),
             last_tests: None,
-            git_log,
             diff_return: None,
             push_window: None,
             merge_window: None,
@@ -1661,7 +1600,6 @@ impl Workspace {
                 cx.observe_self(|ws, cx| ws.sync_panes(cx)),
                 find_subscription,
                 git_subscription,
-                log_subscription,
                 store_subscription,
                 store_observation,
                 problems_subscription,
@@ -1672,7 +1610,6 @@ impl Workspace {
                 db_results_subscription,
                 ext_panels_subscription,
                 tree_subscription,
-                terminals_subscription,
                 activation,
                 quit,
                 settings_observer,
@@ -1731,18 +1668,40 @@ impl Workspace {
 
     /// `insert_tab` at `at` (None: after the current tab).
     fn insert_tab_at(&mut self, item: PaneItem, pinned: bool, at: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> usize {
+        let pane = self.active_pane.clone();
+        self.insert_tab_in_pane(&pane, item, pinned, at, window, cx)
+    }
+
+    /// Adds a tab to `pane` at `at` (None: after its current tab), without
+    /// making it current, and listens to what its view reports.
+    fn insert_tab_in_pane(
+        &mut self,
+        pane: &Entity<Pane>,
+        item: PaneItem,
+        pinned: bool,
+        at: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let is_run = matches!(&item, PaneItem::Terminal(terminal) if terminal.read(cx).run().is_some());
         match &item {
             PaneItem::Editor(editor) => self.add_editor(editor, window, cx),
             PaneItem::Diff(diff) => self.add_diff(diff, window, cx),
             PaneItem::Excerpts(view) => self.add_multibuffer(view, window, cx),
             PaneItem::Preview(preview) => self.add_preview(preview, window, cx),
             PaneItem::Agent(view) => self.add_agent_tab(view, window, cx),
+            PaneItem::GitLog(log) => self.add_git_log_tab(log, window, cx),
+            PaneItem::Terminal(terminal) => self.add_terminal_tab(terminal, window, cx),
             PaneItem::Image(_) => {}
         }
-        self.active_pane.update(cx, |pane, cx| {
+        let ix = pane.update(cx, |pane, cx| {
             let at = at.unwrap_or_else(|| pane.next_slot());
             pane.insert(item, at, pinned, cx)
-        })
+        });
+        if is_run {
+            self.update_running(cx);
+        }
+        ix
     }
 
     /// A new text tab: the workspace hears what it asks for and starts what
@@ -1815,7 +1774,7 @@ impl Workspace {
         self.sync_previewed(cx);
     }
 
-    /// The Run tabs still running, from the terminal panel (see `running`).
+    /// The Run tabs still running, from the terminals' events (see `running`).
     fn update_running(&mut self, cx: &mut Context<Self>) {
         let running: Vec<(String, String)> = self
             .all_terminals(cx)
@@ -1915,7 +1874,7 @@ impl Workspace {
                     self.load_tab(&editor, cx);
                 }
             }
-            PaneItem::Image(_) | PaneItem::Diff(_) | PaneItem::Excerpts(_) | PaneItem::Agent(_) => {}
+            PaneItem::Image(_) | PaneItem::Diff(_) | PaneItem::Excerpts(_) | PaneItem::Agent(_) | PaneItem::GitLog(_) | PaneItem::Terminal(_) => {}
         }
     }
 

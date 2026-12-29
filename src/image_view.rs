@@ -69,7 +69,7 @@ impl Render for ImageView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme.background)
+            .bg(theme.content())
             .child(
                 div()
                     .flex_1()

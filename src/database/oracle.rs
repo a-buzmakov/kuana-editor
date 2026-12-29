@@ -17,15 +17,15 @@ pub fn connect_string(config: &ConnectionConfig) -> String {
     if !config.connect_string.trim().is_empty() {
         return config.connect_string.trim().to_string();
     }
-    let port = if config.port == 0 { 1521 } else { config.port };
+    let host = config.connect_host.as_deref().unwrap_or(config.host.trim());
+    let port = config.connect_port.unwrap_or(if config.port == 0 { 1521 } else { config.port });
     if config.use_sid {
         format!(
-            "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST={})(PORT={port}))(CONNECT_DATA=(SID={})))",
-            config.host.trim(),
+            "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST={host})(PORT={port}))(CONNECT_DATA=(SID={})))",
             config.service.trim()
         )
     } else {
-        format!("{}:{port}/{}", config.host.trim(), config.service.trim())
+        format!("{host}:{port}/{}", config.service.trim())
     }
 }
 
@@ -671,5 +671,17 @@ mod tests {
         assert!(connect_string(&config).contains("(SID=FREEPDB1)"));
         config.connect_string = " mydb_high ".into();
         assert_eq!(connect_string(&config), "mydb_high");
+        let mut tunneled = ConnectionConfig {
+            host: "db".into(),
+            port: 0,
+            service: "FREEPDB1".into(),
+            connect_host: Some("127.0.0.1".into()),
+            connect_port: Some(40000),
+            ..Default::default()
+        };
+        assert_eq!(connect_string(&tunneled), "127.0.0.1:40000/FREEPDB1");
+        tunneled.use_sid = true;
+        let sid = connect_string(&tunneled);
+        assert!(sid.contains("HOST=127.0.0.1)(PORT=40000") && sid.contains("(SID=FREEPDB1)"), "{sid}");
     }
 }

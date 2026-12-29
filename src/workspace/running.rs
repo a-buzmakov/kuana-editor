@@ -10,27 +10,78 @@ impl Workspace {
     // ---- Running ----------------------------------------------------------------------
 
     /// Runs a configuration in a Run tab, replacing the previous run of it.
-    /// The editor keeps focus, like JetBrains' Run window.
+    /// The active editor keeps focus: a rerun takes its previous tab's place,
+    /// and a new run gets a pane split below the active pane.
     pub(super) fn run_target(&mut self, target: RunTarget, window: &mut Window, cx: &mut Context<Self>) {
         // Unsaved edits would make the run disagree with what's on screen.
         self.save_tabs(cx);
-        self.restore_terminals(window, cx);
-        // A rerun takes the previous run's place, in whichever group it is.
         let previous =
             self.all_terminals(cx).into_iter().find(|t| t.read(cx).run().is_some_and(|(r, _)| r.name == target.name && r.command == target.command));
-        let replaced = previous.and_then(|t| self.terminals.update(cx, |p, cx| p.remove(&t, cx)));
-        let place = match replaced {
-            Some((group, ix)) => TerminalPlace::Tab { group, ix: Some(ix) },
-            None => TerminalPlace::Tab { group: self.terminals.read(cx).active_group(), ix: None },
-        };
         self.last_run = Some(target.clone());
         run::remember(&mut self.recent_runs, target.clone());
-        self.schedule_session_save(cx);
         let focused = self.active_editor(cx);
-        self.open_terminal(target.cwd.clone(), Some(target), place, false, window, cx);
+        if let Some(old) = previous
+            && let Some((pane, ix)) = self.locate(old.entity_id(), cx)
+        {
+            // Replace in place: the old terminal goes silently (no close
+            // prompt) and the new one takes its pane and tab index.
+            let was_active = pane.read(cx).active_ix() == ix;
+            let was_pinned = pane.read(cx).is_pinned(old.entity_id());
+            let pane_was_active = pane == self.active_pane;
+            self.tab_subscriptions.remove(&old.entity_id());
+            self.when_loaded.remove(&old.entity_id());
+            self.agent_tab_removed(old.entity_id());
+            pane.update(cx, |p, cx| {
+                p.remove(old.entity_id(), cx);
+            });
+            let cwd = target.cwd.clone();
+            let terminal = TerminalView::create(cwd, Some(target), cx);
+            let new_ix = self.insert_tab_in_pane(&pane, PaneItem::Terminal(terminal.clone()), was_pinned, Some(ix), window, cx);
+            if was_active {
+                pane.update(cx, |p, cx| p.set_active(new_ix, cx));
+            }
+            // Keep the keyboard on the editor, or on the replaced Run tab
+            // when it was the one focused.
+            if pane_was_active && was_active {
+                window.focus(&terminal.focus_handle(cx), cx);
+            } else if let Some(editor) = focused {
+                window.focus(&editor.focus_handle(cx), cx);
+            }
+            self.schedule_session_save(cx);
+            self.update_running(cx);
+            cx.notify();
+            return;
+        }
+        // A new Run tab: a pane split below the active one (beside it when
+        // there isn't room below), without taking focus from the editor.
+        let active = self.active_pane.clone();
+        let gap = layout_gap(Theme::get(cx));
+        let side = if can_split(active.read(cx).bounds(), Side::Down, gap) {
+            Some(Side::Down)
+        } else if can_split(active.read(cx).bounds(), Side::Right, gap) {
+            Some(Side::Right)
+        } else {
+            None
+        };
+        let pane = match side {
+            Some(side) => {
+                let pane = self.new_pane(window, cx);
+                self.center.split(&active, pane.clone(), side);
+                pane
+            }
+            // Too small to split: a tab after the current one in this pane,
+            // without switching to it.
+            None => active,
+        };
+        let cwd = target.cwd.clone();
+        let terminal = TerminalView::create(cwd, Some(target), cx);
+        self.insert_tab_in_pane(&pane, PaneItem::Terminal(terminal), false, None, window, cx);
         if let Some(editor) = focused {
             window.focus(&editor.focus_handle(cx), cx);
         }
+        self.schedule_session_save(cx);
+        self.update_running(cx);
+        cx.notify();
     }
 
     /// A Markdown code block's Run: its commands in a Run tab (a rerun of
@@ -775,32 +826,21 @@ impl Workspace {
         .detach();
     }
 
-    /// Opens a new shell in a group of its own beside the current group.
+    /// Splits the active terminal into a new pane beside it (a new shell in
+    /// the same folder), or starts a terminal tab when the active item
+    /// isn't one.
     pub(super) fn split_terminal(&mut self, _: &SplitTerminal, window: &mut Window, cx: &mut Context<Self>) {
-        self.restore_terminals(window, cx);
-        let cwd = self.terminal_cwd(cx);
-        let place = if self.terminals.read(cx).is_empty() {
-            TerminalPlace::Tab { group: 0, ix: None }
+        if matches!(self.active_item(cx), Some(PaneItem::Terminal(_))) {
+            self.split(Side::Right, window, cx);
         } else {
-            TerminalPlace::GroupAfter(self.terminals.read(cx).active_group())
-        };
-        self.open_terminal(cwd, None, place, true, window, cx);
+            self.new_terminal(&NewTerminal, window, cx);
+        }
     }
 
+    /// Takes a terminal's tab out without asking (its shell exited, or a
+    /// rerun replaces it).
     pub(super) fn remove_terminal(&mut self, terminal: &Entity<TerminalView>, window: &mut Window, cx: &mut Context<Self>) {
-        let was_focused = terminal.focus_handle(cx).contains_focused(window, cx);
-        if self.terminals.update(cx, |p, cx| p.remove(terminal, cx)).is_none() {
-            return;
-        }
-        if self.terminals.read(cx).is_empty() {
-            self.hide_bottom(BottomPanel::Terminal);
-            self.save_state(cx);
-            self.focus_active(window, cx);
-        } else if was_focused {
-            self.focus_terminal(window, cx);
-        }
-        self.schedule_session_save(cx);
-        cx.notify();
+        self.remove_item(&PaneItem::Terminal(terminal.clone()), window, cx);
     }
 
     /// Renames the current terminal tab (Find Action's Rename Terminal).
@@ -824,60 +864,16 @@ impl Workspace {
             }
             ws.close_modal(window, cx);
             // Back to the terminal, rather than the editor `close_modal` focuses.
-            if let Some((g, ix)) = ws.terminal_position(&terminal, cx) {
-                ws.activate_terminal(g, ix, window, cx);
-            }
+            ws.activate_terminal(&terminal, window, cx);
         });
         self.modals.open(Modal::Input(dialog), subscription);
         cx.notify();
     }
 
-    /// A terminal tab's right-click menu.
-    pub(super) fn open_terminal_tab_menu(&mut self, terminal: Entity<TerminalView>, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((g, ix)) = self.terminal_position(&terminal, cx) else { return };
-        let count = self.terminals.read(cx).tabs(g).len();
-        let run = terminal.read(cx).run().map(|(_, state)| *state);
-        let renamed = terminal.read(cx).custom_title().is_some();
-        let mut entries = Vec::new();
-        let mut actions = Vec::new();
-        let mut add = |entry: MenuEntry, action: Option<MenuAction>| {
-            entries.push(entry);
-            actions.push(action);
-        };
-        let tab = |action: TerminalTabAction| Some(MenuAction::TerminalTab(action, terminal.clone()));
-        add(MenuEntry::item("Rename…", Icon::Pencil), tab(TerminalTabAction::Rename));
-        if renamed {
-            add(MenuEntry::text("Reset Name"), tab(TerminalTabAction::ResetName));
-        }
-        add(MenuEntry::text("Clear"), tab(TerminalTabAction::Clear));
-        match run {
-            Some(RunState::Running) => add(MenuEntry::item("Stop", Icon::Stop).shortcut(binding_label(&StopRun, window)), tab(TerminalTabAction::Stop)),
-            Some(RunState::Exited(_)) => add(MenuEntry::item("Rerun", Icon::Refresh), tab(TerminalTabAction::Rerun)),
-            None => {}
-        }
-        add(MenuEntry::Separator, None);
-        add(MenuEntry::item("New Terminal", Icon::Plus).shortcut(binding_label(&NewTerminal, window)), tab(TerminalTabAction::New));
-        add(
-            MenuEntry::item("Split Terminal", Icon::SplitRight).shortcut(binding_label(&SplitTerminal, window)),
-            tab(TerminalTabAction::Split),
-        );
-        add(MenuEntry::Separator, None);
-        add(MenuEntry::item("Close", Icon::X), tab(TerminalTabAction::Close));
-        if count > 1 {
-            add(MenuEntry::text("Close Others"), tab(TerminalTabAction::CloseOthers));
-        }
-        if ix + 1 < count {
-            add(MenuEntry::text("Close Tabs to the Right"), tab(TerminalTabAction::CloseToTheRight));
-        }
-        if count > 1 {
-            add(MenuEntry::text("Close All"), tab(TerminalTabAction::CloseAll));
-        }
-        self.show_context_menu(entries, actions, position, None, window, cx);
-    }
-
     /// A terminal's right-click menu, over its output.
     pub(super) fn open_terminal_menu(&mut self, terminal: Entity<TerminalView>, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let selected = terminal.read(cx).has_selection();
+        let run = terminal.read(cx).run().map(|(_, state)| *state);
         let mut entries = Vec::new();
         let mut actions = Vec::new();
         let mut add = |entry: MenuEntry, action: Option<MenuAction>| {
@@ -898,70 +894,55 @@ impl Workspace {
         add(MenuEntry::Separator, None);
         add(MenuEntry::item("Find…", Icon::Search).shortcut(keys(&TerminalFind)), tab(TerminalTabAction::Find));
         add(MenuEntry::text("Clear").shortcut(keys(&TerminalClear)), tab(TerminalTabAction::Clear));
+        match run {
+            Some(RunState::Running) => add(MenuEntry::item("Stop", Icon::Stop).shortcut(keys(&StopRun)), tab(TerminalTabAction::Stop)),
+            Some(RunState::Exited(_)) => add(MenuEntry::item("Rerun", Icon::Refresh), tab(TerminalTabAction::Rerun)),
+            None => {}
+        }
         add(MenuEntry::Separator, None);
-        add(
-            MenuEntry::item("Split Terminal", Icon::SplitRight).shortcut(keys(&SplitTerminal)),
-            tab(TerminalTabAction::Split),
-        );
+        add(MenuEntry::item("New Terminal", Icon::Plus).shortcut(keys(&NewTerminal)), tab(TerminalTabAction::New));
+        add(MenuEntry::item("Split Terminal", Icon::SplitRight).shortcut(keys(&SplitTerminal)), tab(TerminalTabAction::Split));
         self.show_context_menu(entries, actions, position, None, window, cx);
     }
 
     pub(super) fn run_terminal_tab_action(&mut self, action: TerminalTabAction, terminal: Entity<TerminalView>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((g, ix)) = self.terminal_position(&terminal, cx) else { return };
-        let closing: Vec<Entity<TerminalView>> = match action {
+        let Some((pane, _)) = self.terminal_position(&terminal, cx) else { return };
+        match action {
             // Closing the menu focused the editor; these act in the terminal, which keeps the keyboard.
             TerminalTabAction::Copy | TerminalTabAction::Paste | TerminalTabAction::SelectAll | TerminalTabAction::Find => {
-                self.activate_terminal(g, ix, window, cx);
+                self.activate_terminal(&terminal, window, cx);
                 terminal.update(cx, |t, cx| match action {
                     TerminalTabAction::Copy => t.copy(&TerminalCopy, window, cx),
                     TerminalTabAction::Paste => t.paste(&TerminalPaste, window, cx),
                     TerminalTabAction::SelectAll => t.select_all(cx),
                     _ => t.open_search(&TerminalFind, window, cx),
                 });
-                return;
             }
             TerminalTabAction::CopyCommandOutput(position) => {
                 terminal.update(cx, |t, cx| t.copy_command_output_at(position, cx));
-                return self.activate_terminal(g, ix, window, cx);
+                self.activate_terminal(&terminal, window, cx);
             }
-            TerminalTabAction::Rename => return self.open_rename_terminal(terminal, window, cx),
+            TerminalTabAction::Rename => self.open_rename_terminal(terminal, window, cx),
             TerminalTabAction::ResetName => {
                 terminal.update(cx, |t, cx| t.set_custom_title(None, cx));
                 self.schedule_session_save(cx);
-                return;
             }
             TerminalTabAction::Clear => {
                 terminal.update(cx, |t, cx| t.clear_all(cx));
-                return self.activate_terminal(g, ix, window, cx);
+                self.activate_terminal(&terminal, window, cx);
             }
-            TerminalTabAction::Stop => {
-                terminal.update(cx, |t, cx| t.interrupt(cx));
-                return;
-            }
+            TerminalTabAction::Stop => terminal.update(cx, |t, cx| t.interrupt(cx)),
             TerminalTabAction::Rerun => {
                 if let Some((target, _)) = terminal.read(cx).run().cloned() {
                     self.run_target(target, window, cx);
                 }
-                return;
             }
-            TerminalTabAction::New => {
-                self.terminals.update(cx, |p, _| p.set_active_group(g));
-                return self.new_terminal(&NewTerminal, window, cx);
-            }
+            TerminalTabAction::New => self.new_terminal_in_pane(&pane, window, cx),
             TerminalTabAction::Split => {
-                self.terminals.update(cx, |p, _| p.set_active_group(g));
-                return self.split_terminal(&SplitTerminal, window, cx);
+                self.activate_terminal(&terminal, window, cx);
+                self.split_terminal(&SplitTerminal, window, cx);
             }
-            TerminalTabAction::Close => vec![terminal],
-            TerminalTabAction::CloseOthers => self.terminals.read(cx).tabs(g).iter().filter(|t| **t != terminal).cloned().collect(),
-            TerminalTabAction::CloseToTheRight => self.terminals.read(cx).tabs(g)[ix + 1..].to_vec(),
-            TerminalTabAction::CloseAll => self.terminals.read(cx).tabs(g).to_vec(),
-        };
-        if action != TerminalTabAction::CloseAll && action != TerminalTabAction::Close {
-            // The tab that was right-clicked stays, as the current one.
-            self.activate_terminal(g, ix, window, cx);
         }
-        self.close_terminals(closing, window, cx);
     }
 }
 

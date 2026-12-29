@@ -279,7 +279,7 @@ impl Editor {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .bg(theme.elevated)
+                .bg(theme.elevated_surface())
                 .border_1()
                 .border_color(Hsla::from(theme.border).alpha(0.85))
                 .rounded(px(10.))

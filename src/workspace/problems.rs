@@ -1,21 +1,23 @@
-//! The Problems and Find panels' place in the bottom area (see
-//! `crate::problems_panel`, `crate::results_panel`).
+//! The Problems dock under the sidebar and the Find panel's place in the
+//! bottom area (see `crate::problems_panel`, `crate::results_panel`).
 
 use super::*;
 use crate::results_panel::{ResultNode, ResultTarget};
 
 impl Workspace {
-    /// The panel on an island, as tall as the bottom area, with its grab edge.
-    pub(super) fn render_problems(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The Problems panel on an island under the sidebar view, as tall as
+    /// the dock, with its top grab edge.
+    pub(super) fn render_sidebar_problems(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         area(&theme)
-            .h(self.shown_panel_height())
+            .w_full()
+            .h(self.shown_sidebar_problems_height())
             .flex_shrink_0()
             .child(cached(&self.problems))
-            .child(self.resize_handle(Edge::Problems, cx))
+            .child(gpui::deferred(self.resize_handle(Edge::SidebarProblems, cx)))
     }
 
-    /// The Find panel, the same way.
+    /// The Find panel on an island, as tall as the bottom area, with its grab edge.
     pub(super) fn render_results(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         area(&theme)

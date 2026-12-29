@@ -73,7 +73,6 @@ impl Workspace {
         bookmarks.sort_by(|a, b| a.path.cmp(&b.path));
         let python_venv = crate::python::choice(&root).map(|c| c.to_saved());
         let folder_venvs = self.folders.iter().flat_map(|p| p.folders()[1..].iter()).filter_map(|f| Some((f.clone(), crate::python::choice(f)?.to_saved()))).collect();
-        let terminals = Some(self.terminal_layout(cx));
         let last_run = self.last_run.clone();
         let folders = self.folders.as_ref().map(|p| p.folders()[1..].to_vec()).unwrap_or_default();
         let session = ProjectSession {
@@ -88,7 +87,8 @@ impl Workspace {
             bookmarks,
             python_venv,
             folder_venvs,
-            terminals,
+            // Terminals are pane tabs now, saved with the other tabs.
+            terminals: None,
             last_run,
             run_selection: self.run_selection.clone(),
             recent_runs: self.recent_runs.clone(),
@@ -96,13 +96,6 @@ impl Workspace {
             other: Default::default(),
         };
         Some(SessionSnapshot { session, unsaved })
-    }
-
-    /// The terminal panel as the session keeps it.
-    pub(super) fn terminal_layout(&self, cx: &App) -> TerminalLayout {
-        // Whether the panel is open, as it was before Zen mode hid it.
-        let (_, _, bottom) = self.layout_to_save();
-        self.terminals.read(cx).layout(bottom == Some(BottomPanel::Terminal), cx)
     }
 
     pub(super) fn schedule_session_save(&mut self, cx: &mut Context<Self>) {
@@ -140,6 +133,8 @@ impl Workspace {
                 TabKind::Editor => self.restore_editor(tab, &mut restored, cx),
                 TabKind::MarkdownPreview => None,
                 TabKind::AgentSession => self.restore_agent_session(tab, cx),
+                TabKind::GitLog => self.restore_git_log(tab, cx),
+                TabKind::Terminal => self.restore_terminal(tab, cx),
             });
         }
         // Previews once their documents are there (a preview may be in a pane
@@ -269,6 +264,26 @@ impl Workspace {
         Some(cx.new(|cx| ImageView::new(path, cx)).into())
     }
 
+    /// A Git Log tab, on the shown repository and its saved file filter.
+    /// The repository may not be detected yet: `repo_changed` sets it when
+    /// it is, keeping the filter for that first repository.
+    fn restore_git_log(&mut self, tab: &TabSession, cx: &mut Context<Self>) -> Option<PaneItem> {
+        let repo = self.repo(cx);
+        let log = cx.new(|cx| GitLog::for_tab(repo, tab.git_log_path.clone(), cx));
+        Some(PaneItem::GitLog(log))
+    }
+
+    /// A terminal tab, back in its folder (or the project's) with its name.
+    /// Its shell starts again; Run tabs aren't saved.
+    fn restore_terminal(&mut self, tab: &TabSession, cx: &mut Context<Self>) -> Option<PaneItem> {
+        let cwd = tab.terminal_cwd.clone().filter(|d| d.is_dir_on_host()).unwrap_or_else(|| self.terminal_cwd(cx));
+        let terminal = TerminalView::create(cwd, None, cx);
+        if let Some(name) = tab.terminal_name.clone() {
+            terminal.update(cx, |t, cx| t.set_custom_title(Some(name), cx));
+        }
+        Some(PaneItem::Terminal(terminal))
+    }
+
     /// A preview follows a document a text tab has open (one restored before
     /// it); without one, it isn't brought back.
     fn restore_preview(&mut self, tab: &TabSession, restored: &[(PathBuf, Entity<Editor>)], cx: &mut Context<Self>) -> Option<PaneItem> {
@@ -325,11 +340,13 @@ impl Workspace {
     /// bursts, and a write waits for the disk), and when Kuana quits.
     pub(super) fn save_state(&mut self, cx: &mut Context<Self>) {
         let root = self.primary_dir();
-        let (sidebar_width, problems_height) = (f32::from(self.sidebar_width), f32::from(self.problems_height));
+        let (sidebar_width, problems_height, problems_dock_height) = (
+            f32::from(self.sidebar_width),
+            f32::from(self.problems_height),
+            f32::from(self.sidebar_problems_height).clamp(SIDEBAR_PROBLEMS_MIN_HEIGHT, SIDEBAR_PROBLEMS_MAX_HEIGHT),
+        );
         // Zen mode's hiding isn't kept: the layout from before it is.
-        let (show_sidebar, second_view, bottom) = self.layout_to_save();
-        let shows = |panel| bottom == Some(panel);
-        let (show_problems, show_terminal, show_git_log) = (shows(BottomPanel::Problems), shows(BottomPanel::Terminal), shows(BottomPanel::GitLog));
+        let (show_sidebar, show_problems, second_view, _bottom) = self.layout_to_save();
         let sidebar_mode = self.sidebar_mode.saved_name().unwrap_or_else(|| "files".to_string());
         let moved: Vec<String> = self.moved_views.iter().filter_map(|m| m.saved_name()).collect();
         let second_view = second_view.and_then(|m| m.saved_name());
@@ -346,13 +363,16 @@ impl Workspace {
             }
             state.sidebar_width = Some(sidebar_width);
             state.problems_height = Some(problems_height);
+            state.problems_dock_height = Some(problems_dock_height);
             state.show_problems = Some(show_problems);
-            state.show_terminal = Some(show_terminal);
+            // Terminals are pane tabs now: clear the old panel toggle.
+            state.show_terminal = None;
+            // Git Log is a pane tab now, not a bottom panel: clear the old toggle.
+            state.show_git_log = None;
             state.sidebar_mode = Some(sidebar_mode.clone());
             state.second_sidebar_views = moved.clone();
             state.second_sidebar_view = second_view.clone();
             state.second_sidebar_width = Some(second_width);
-            state.show_git_log = Some(show_git_log);
         });
         self.state_task = Some(crate::state::write_soon(cx));
     }

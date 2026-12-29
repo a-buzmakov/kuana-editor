@@ -4,11 +4,15 @@
 //! the server is asked to stop. Notices (`RAISE NOTICE`) are the output.
 
 use std::{
+    future::Future,
+    marker::PhantomData,
+    pin::Pin,
     sync::{Arc, Mutex},
     time::Instant,
 };
 
 use futures::StreamExt;
+use tokio::io::{AsyncRead, AsyncWrite};
 use rustls::{
     ClientConfig, DigitallySignedStruct, SignatureScheme,
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
@@ -31,9 +35,12 @@ use super::{
 /// Connects (blocking, on the session's thread).
 pub fn connect(config: &ConnectionConfig, password: &str) -> Result<Connected, String> {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+    let host = config.host.trim();
+    let connect_host = config.connect_host.as_deref().unwrap_or(host);
+    let port = config.connect_port.unwrap_or(if config.port == 0 { 5432 } else { config.port });
     let mut pg = tokio_postgres::Config::new();
-    pg.host(config.host.trim())
-        .port(if config.port == 0 { 5432 } else { config.port })
+    pg.host(connect_host)
+        .port(port)
         .user(config.user.trim())
         .password(password)
         .application_name("Kuana")
@@ -49,7 +56,9 @@ pub fn connect(config: &ConnectionConfig, password: &str) -> Result<Connected, S
     let notices = Arc::new(Mutex::new(Vec::new()));
     let tls = match config.ssl {
         SslMode::Disable => Tls::None,
-        mode => Tls::Rustls(MakeRustlsConnect::new(tls_config(mode == SslMode::Verify)?)),
+        // TLS verifies and sends SNI for the database's own host name, even
+        // when TCP goes to an SSH tunnel on 127.0.0.1.
+        mode => Tls::Rustls(HostTls::new(MakeRustlsConnect::new(tls_config(mode == SslMode::Verify)?), host)),
     };
     let client = match &tls {
         Tls::None => start(&runtime, &pg, NoTls, notices.clone()),
@@ -131,9 +140,61 @@ impl ServerCertVerifier for AnyCertificate {
     }
 }
 
+/// Makes TLS connections using a fixed server name instead of the TCP
+/// endpoint's address (the SSH tunnel's 127.0.0.1), keeping certificate and
+/// SNI checks on the database's configured host.
+#[derive(Clone)]
+struct HostTls {
+    inner: MakeRustlsConnect,
+    host: String,
+}
+
+impl HostTls {
+    fn new(inner: MakeRustlsConnect, host: &str) -> Self {
+        Self { inner, host: host.to_string() }
+    }
+}
+
+struct HostTlsConnect<T, S> {
+    inner: T,
+    _stream: PhantomData<fn() -> S>,
+}
+
+impl<S> MakeTlsConnect<S> for HostTls
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    MakeRustlsConnect: MakeTlsConnect<S>,
+    <MakeRustlsConnect as MakeTlsConnect<S>>::TlsConnect: Send + 'static,
+    <<MakeRustlsConnect as MakeTlsConnect<S>>::TlsConnect as TlsConnect<S>>::Future: Send + 'static,
+{
+    type Stream = <MakeRustlsConnect as MakeTlsConnect<S>>::Stream;
+    type TlsConnect = HostTlsConnect<<MakeRustlsConnect as MakeTlsConnect<S>>::TlsConnect, S>;
+    type Error = <MakeRustlsConnect as MakeTlsConnect<S>>::Error;
+
+    fn make_tls_connect(&mut self, _: &str) -> Result<Self::TlsConnect, Self::Error> {
+        let inner = self.inner.make_tls_connect(&self.host)?;
+        Ok(HostTlsConnect { inner, _stream: PhantomData })
+    }
+}
+
+impl<S, T> TlsConnect<S> for HostTlsConnect<T, S>
+where
+    S: Send + 'static,
+    T: TlsConnect<S> + Send + 'static,
+    T::Future: Send + 'static,
+{
+    type Stream = T::Stream;
+    type Error = T::Error;
+    type Future = Pin<Box<dyn Future<Output = Result<T::Stream, T::Error>> + Send>>;
+
+    fn connect(self, stream: S) -> Self::Future {
+        Box::pin(async move { self.inner.connect(stream).await })
+    }
+}
+
 enum Tls {
     None,
-    Rustls(MakeRustlsConnect),
+    Rustls(HostTls),
 }
 
 struct Postgres {

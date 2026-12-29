@@ -20,6 +20,7 @@ pub mod postgres;
 pub mod results;
 pub mod script;
 pub mod sqlite;
+pub mod tunnel;
 pub mod view;
 
 use std::path::{Path, PathBuf};
@@ -141,6 +142,42 @@ pub enum Role {
     Sysoper,
 }
 
+/// How the SSH tunnel logs in: a password, or a private key file (with an
+/// optional passphrase kept in the tunnel's secret slot).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SshAuth {
+    #[default]
+    Password,
+    Key { path: PathBuf },
+}
+
+/// An SSH tunnel opened through the system's `ssh`, forwarding a local port
+/// to the database host and port as seen from the SSH host.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SshTunnel {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub auth: SshAuth,
+    /// The SSH password/passphrase is kept in the system's keychain.
+    pub save_secret: bool,
+}
+
+impl Default for SshTunnel {
+    fn default() -> Self {
+        Self { host: String::new(), port: 22, user: String::new(), auth: SshAuth::Password, save_secret: false }
+    }
+}
+
+impl SshTunnel {
+    /// The SSH port, 22 when blank/zero.
+    pub fn port(&self) -> u16 {
+        if self.port == 0 { 22 } else { self.port }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ConnectionConfig {
@@ -164,11 +201,31 @@ pub struct ConnectionConfig {
     pub role: Role,
     /// The password is kept in the system's keychain.
     pub save_password: bool,
+    /// An optional SSH tunnel through the system's `ssh` (not SQLite).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<SshTunnel>,
+    /// The local tunnel's endpoint for drivers; `host` and `port` stay the
+    /// database's own (TLS checks and display use them).
+    #[serde(skip)]
+    pub connect_host: Option<String>,
+    #[serde(skip)]
+    pub connect_port: Option<u16>,
 }
 
 impl ConnectionConfig {
     /// Where it connects, as the view shows it.
     pub fn address(&self) -> String {
+        let base = self.base_address();
+        if self.kind == DbKind::Sqlite {
+            return base;
+        }
+        let Some(ssh) = &self.ssh else { return base };
+        let port = ssh.port();
+        let host = if port == 22 { ssh.host.trim().to_string() } else { format!("{}:{}", ssh.host.trim(), port) };
+        format!("{base} via ssh {}@{host}", ssh.user.trim())
+    }
+
+    fn base_address(&self) -> String {
         let port = if self.port == 0 { self.kind.default_port() } else { self.port };
         match self.kind {
             DbKind::Sqlite => return crate::clone_dialog::display_path(&self.sqlite_path()),
@@ -273,6 +330,47 @@ pub fn save_password(id: &str, password: &str) -> Result<(), String> {
 /// Blocking: off the UI thread (`note_password` first).
 pub fn forget_password(id: &str) {
     if let Ok(entry) = keyring::Entry::new(KEYCHAIN_SERVICE, id) {
+        let _ = entry.delete_credential();
+    }
+}
+
+// ---- SSH secrets ------------------------------------------------------------------
+
+const SSH_KEYCHAIN_SERVICE: &str = "Kuana Database SSH";
+
+/// Each connection's SSH password/passphrase as last read or set, this run
+/// (same caching and off-UI-thread rules as the database passwords).
+static SSH_SECRETS: std::sync::Mutex<Option<std::collections::HashMap<String, Option<String>>>> = std::sync::Mutex::new(None);
+
+/// Notes `id`'s SSH secret (None: there's none) without the keychain.
+pub fn note_ssh_secret(id: &str, secret: Option<String>) {
+    SSH_SECRETS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(std::collections::HashMap::new).insert(id.to_string(), secret);
+}
+
+/// What's noted for `id` this run, if anything has been noted or read yet.
+pub fn cached_ssh_secret(id: &str) -> Option<Option<String>> {
+    SSH_SECRETS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|s| s.get(id)).cloned()
+}
+
+/// `id`'s saved SSH password/passphrase. Blocking the first time: off the UI
+/// thread. A keychain that refuses (denied, locked) counts as none for this run.
+pub fn saved_ssh_secret(id: &str) -> Option<String> {
+    if let Some(known) = cached_ssh_secret(id) {
+        return known;
+    }
+    // Not under the lock: the keychain may be waiting for the user.
+    let secret = keyring::Entry::new(SSH_KEYCHAIN_SERVICE, id).ok().and_then(|e| e.get_password().ok());
+    remember_read(&SSH_SECRETS, id, secret)
+}
+
+/// Blocking: off the UI thread (`note_ssh_secret` first).
+pub fn save_ssh_secret(id: &str, secret: &str) -> Result<(), String> {
+    keyring::Entry::new(SSH_KEYCHAIN_SERVICE, id).and_then(|e| e.set_password(secret)).map_err(|e| e.to_string())
+}
+
+/// Blocking: off the UI thread (`note_ssh_secret` first).
+pub fn forget_ssh_secret(id: &str) {
+    if let Ok(entry) = keyring::Entry::new(SSH_KEYCHAIN_SERVICE, id) {
         let _ = entry.delete_credential();
     }
 }
@@ -545,6 +643,94 @@ mod tests {
         assert_eq!(remember_read(&PASSWORDS, "late-read", Some("old".into())).as_deref(), Some("new"));
         assert_eq!(saved_password("late-read").as_deref(), Some("new"));
         assert_eq!(remember_read(&PASSWORDS, "first-read", Some("found".into())).as_deref(), Some("found"));
+    }
+
+    /// The SSH secrets cache mirrors the database passwords' and is a
+    /// separate keychain entry (same connection id, different values).
+    #[test]
+    fn ssh_secrets_have_their_own_cache_and_keychain() {
+        note_ssh_secret("ssh-late", Some("new".into()));
+        assert_eq!(remember_read(&SSH_SECRETS, "ssh-late", Some("old".into())).as_deref(), Some("new"));
+        assert_eq!(saved_ssh_secret("ssh-late").as_deref(), Some("new"));
+        assert_eq!(cached_ssh_secret("ssh-late"), Some(Some("new".into())));
+        assert_eq!(remember_read(&SSH_SECRETS, "ssh-first", Some("found".into())).as_deref(), Some("found"));
+        assert_eq!(saved_ssh_secret("ssh-first").as_deref(), Some("found"));
+        note_password("same-id", Some("db-password".into()));
+        note_ssh_secret("same-id", Some("ssh-password".into()));
+        assert_eq!(saved_password("same-id").as_deref(), Some("db-password"));
+        assert_eq!(saved_ssh_secret("same-id").as_deref(), Some("ssh-password"));
+        assert_eq!(SSH_KEYCHAIN_SERVICE, "Kuana Database SSH");
+    }
+
+    #[test]
+    fn old_connections_have_no_ssh_and_new_ones_round_trip() {
+        let old: ConnectionConfig = serde_json::from_str(r#"{"id":"c1","name":"app","kind":"postgres","host":"db","port":5432,"database":"shop","user":"me"}"#).unwrap();
+        assert_eq!(old.ssh, None);
+        assert_eq!(old.connect_host, None);
+        assert_eq!(old.connect_port, None);
+        assert_eq!(old.address(), "db:5432/shop");
+
+        let tunnel = SshTunnel { host: "bastion".into(), port: 2222, user: "alice".into(), auth: SshAuth::Key { path: "~/.ssh/id_ed25519".into() }, save_secret: true };
+        let pg = ConnectionConfig {
+            id: "c2".into(),
+            name: "app".into(),
+            kind: DbKind::Postgres,
+            host: "db.internal".into(),
+            port: 5432,
+            database: "shop".into(),
+            user: "me".into(),
+            ssh: Some(tunnel.clone()),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&Saved { connections: vec![pg.clone()] }).unwrap();
+        assert!(!json.contains("connect_host") && !json.contains("connect_port"));
+        let back: Saved = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.connections.as_slice(), std::slice::from_ref(&pg));
+        assert_eq!(back.connections[0].ssh.as_ref(), Some(&tunnel));
+        assert_eq!(back.connections[0].address(), "db.internal:5432/shop via ssh alice@bastion:2222");
+
+        let password = ConnectionConfig {
+            kind: DbKind::Postgres,
+            host: "db".into(),
+            port: 5432,
+            ssh: Some(SshTunnel { host: "jump".into(), port: 0, user: "bob".into(), auth: SshAuth::Password, save_secret: false }),
+            ..Default::default()
+        };
+        let back: ConnectionConfig = serde_json::from_str(&serde_json::to_string(&password).unwrap()).unwrap();
+        assert_eq!(back.ssh, password.ssh);
+        assert_eq!(back.ssh.as_ref().unwrap().port(), 22);
+        assert_eq!(password.address(), "db:5432 via ssh bob@jump");
+
+        // Older/minimal SSH objects get defaults; internal overrides never
+        // come from JSON and never change the displayed address.
+        let defaulted: SshTunnel = serde_json::from_str(r#"{"host":"jump"}"#).unwrap();
+        assert_eq!(defaulted.port, 22);
+        assert_eq!(defaulted.auth, SshAuth::Password);
+        assert!(!defaulted.save_secret);
+        let key: SshTunnel = serde_json::from_str(r#"{"host":"jump","port":0,"auth":{"key":{"path":"/keys/id_rsa"}}}"#).unwrap();
+        assert_eq!(key.port(), 22);
+        assert_eq!(key.auth, SshAuth::Key { path: PathBuf::from("/keys/id_rsa") });
+        let mut overridden = pg.clone();
+        overridden.connect_host = Some("127.0.0.1".into());
+        overridden.connect_port = Some(40000);
+        assert_eq!(overridden.address(), pg.address());
+
+        let none: ConnectionConfig = serde_json::from_str(&serde_json::to_string(&ConnectionConfig { id: "c3".into(), ..Default::default() }).unwrap()).unwrap();
+        assert!(!serde_json::to_string(&none).unwrap().contains("\"ssh\""));
+    }
+
+    #[test]
+    fn ssh_address_never_contains_secrets() {
+        let config = ConnectionConfig {
+            kind: DbKind::Mysql,
+            host: "db".into(),
+            port: 3306,
+            database: String::new(),
+            user: "me".into(),
+            ssh: Some(SshTunnel { host: "bastion".into(), port: 22, user: "alice".into(), auth: SshAuth::Password, save_secret: true }),
+            ..Default::default()
+        };
+        assert_eq!(config.address(), "db:3306 via ssh alice@bastion");
     }
 
     /// Connections saved before there were other databases are Oracle's;

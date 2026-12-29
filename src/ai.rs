@@ -1,12 +1,12 @@
 //! Model providers for Kuana's AI features: Anthropic's Messages API and
 //! OpenAI-style chat completions (which most other providers and local
 //! servers speak), streamed, with tool calls and reasoning, on threads of
-//! their own. GPUI-free: the session views, Kuana's own agent, inline assist
-//! and commit messages build on [`stream::start`].
+//! their own. GPUI-free: inline assist, tab completion, commit messages,
+//! conflict resolution and dictation build on [`stream::start`].
 //!
 //! Nothing is sent anywhere until the user picks a provider (`ai.provider`
 //! in settings, only the user's own settings, never a project's) and gives
-//! it a key; see `plans/ai.md`.
+//! it a key.
 
 pub mod anthropic;
 pub mod conflicts;
@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-pub use message::{Effort, Message, Part, Request, Role, StopReason, StreamEvent, ToolSpec};
+pub use message::{Effort, Request, StopReason, StreamEvent};
 pub use providers::{Endpoint, PROVIDERS};
 
 /// The `ai` settings object.

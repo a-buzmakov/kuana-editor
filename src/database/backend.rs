@@ -145,16 +145,38 @@ pub struct Session {
 }
 
 impl Session {
-    /// Connects on a new thread; resolves once connected (or not).
-    pub fn connect(config: &ConnectionConfig, password: String) -> oneshot::Receiver<Result<Session, String>> {
+    /// Connects on a new thread; resolves once connected (or not). A
+    /// configuration with an SSH tunnel opens it first, keeps it alive for
+    /// the session, and drops it on failure or disconnect.
+    pub fn connect(config: &ConnectionConfig, password: String, ssh_secret: Option<String>) -> oneshot::Receiver<Result<Session, String>> {
         let (done, result) = oneshot::channel();
         let config = config.clone();
         let spawned = std::thread::Builder::new().name(format!("db-{}", config.name)).spawn(move || {
-            let connected = match config.kind {
-                DbKind::Oracle => super::oracle::connect(&config, &password),
-                DbKind::Postgres => super::postgres::connect(&config, &password),
-                DbKind::Mysql => super::mysql::connect(&config, &password),
-                DbKind::Sqlite => super::sqlite::connect(&config),
+            let mut local = config.clone();
+            let _tunnel = if config.kind != DbKind::Sqlite && config.ssh.is_some() {
+                if config.kind == DbKind::Oracle && !config.connect_string.trim().is_empty() {
+                    let _ = done.send(Err("SSH tunnel failed: Oracle connect strings need Host and Port; use Host/Port mode for a tunnel".into()));
+                    return;
+                }
+                match super::tunnel::open(&config, ssh_secret.as_deref()) {
+                    Ok(tunnel) => {
+                        local.connect_host = Some("127.0.0.1".into());
+                        local.connect_port = Some(tunnel.local_port());
+                        Some(tunnel)
+                    }
+                    Err(err) => {
+                        let _ = done.send(Err(err));
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
+            let connected = match local.kind {
+                DbKind::Oracle => super::oracle::connect(&local, &password),
+                DbKind::Postgres => super::postgres::connect(&local, &password),
+                DbKind::Mysql => super::mysql::connect(&local, &password),
+                DbKind::Sqlite => super::sqlite::connect(&local),
             };
             let Connected { mut backend, schema, label, version } = match connected {
                 Ok(connected) => connected,
@@ -164,7 +186,7 @@ impl Session {
                 }
             };
             let (jobs, queue) = mpsc::channel::<Job>();
-            if done.send(Ok(Session { jobs, kind: config.kind, schema, label, version })).is_err() {
+            if done.send(Ok(Session { jobs, kind: local.kind, schema, label, version })).is_err() {
                 return;
             }
             // Until every handle is dropped (disconnect, quit); the backend

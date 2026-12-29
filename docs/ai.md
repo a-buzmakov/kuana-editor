@@ -4,9 +4,9 @@ Kuana's AI features are opt-in: none of your code is sent anywhere until you cho
 provider or start an agent. (Kuana does read the public list of agents to install once a day; see
 [Privacy](install.md#privacy).)
 
-- [Agent sessions](#agent-sessions): coding agents (Kuana's own, Claude, Codex, Gemini CLI, GitHub
-  Copilot and more) work in your project in a tab beside the code. You watch, allow what they ask
-  and review what they changed.
+- [Agent sessions](#agent-sessions): coding agents (OpenCode, Codex, Gemini CLI) from the ACP
+  registry work in your project in a tab beside the code. You watch, allow what they ask and review
+  what they changed.
 - [Inline Assist](#inline-assist): select code, say how it should change, review the rewrite as a diff.
 - [Tab completion](#tab-completion): code suggested as you type, from your own model.
 - [Commit messages](#commit-messages), [conflicts](#resolving-conflicts) and
@@ -18,8 +18,8 @@ provider or start an agent. (Kuana does read the public list of agents to instal
 
 ## Choosing a model
 
-**Settings → AI** (or **AI Settings…** in an agent menu) sets the model that Kuana Agent, Inline
-Assist, tab completion, commit messages and conflict resolution run on:
+**Settings → AI** (or **AI Settings…** in an agent menu) sets the model that Inline Assist, tab
+completion, commit messages, conflict resolution and dictation on Linux run on:
 
 - **Provider**: Anthropic, OpenAI, OpenRouter, Google Gemini, Mistral, DeepSeek, xAI, Groq,
   Ollama or LM Studio (both on your machine, no key), or a custom OpenAI-compatible server.
@@ -41,15 +41,13 @@ project's sessions: those waiting for your answer first, then the newest. A ligh
 is doing: working, waiting for you, failed, open or saved. The field at the top filters them by
 title or agent. **New Session** (+, **⌥⌘N** / **Alt+Shift+N**) picks an agent:
 
-- **Kuana Agent**, built in, on the model you chose in Settings → AI. See [below](#kuana-agent).
-- **Agents from the ACP registry**: Claude Agent (Claude Code's agent), Codex, Gemini CLI, GitHub
-  Copilot, Qwen Code, OpenCode, Goose and others. They speak the
+- **Agents from the ACP registry**: OpenCode, Codex and Gemini CLI. They speak the
   [Agent Client Protocol](https://agentclientprotocol.com), so they work in Kuana as they do in Zed.
   Settings → AI → Agents installs, updates and uninstalls them. They go into Kuana's own folder:
   npm packages with your Node.js (or Kuana's own copy), binaries checked against the registry's
-  checksum, and Python ones through `uv`. **Install an Agent…** in the New Session menu lists
-  the rest, with a filter; one you pick installs, then its session starts. Agents that need you
-  to sign in offer it in the session: a terminal method runs in a Kuana terminal tab.
+  checksum, and Python ones through `uv`. **Install an Agent…** in the New Session menu installs
+  one, then its session starts. Agents that need you to sign in offer it in the session: a
+  terminal method runs in a Kuana terminal tab.
 
 A new session starts its agent at once, so its modes, models and `/` commands are there while you
 write the first message. New Session (the shortcut) starts one with the agent you used last.
@@ -64,19 +62,15 @@ their own text size (15 points unless Settings → AI → Sessions → **Text si
   **Restore Files to Here**. A code block shows **Copy**, and **Run** for a shell command, which
   runs it in a Kuana terminal. A file the answer names (`src/main.rs:12`) opens at that line when
   clicked. When you've scrolled up, ↓ takes you back to the newest.
-- **Going back** (Kuana Agent): **Retry** under the latest answer asks for it again, and **Edit**
-  on an earlier message sends your changed text in its place: the conversation goes back to
-  before it, for the agent too. If the agent changed files since, Kuana asks whether to put them
-  back. Other agents can't go back (ACP has no way to), so there Edit puts the text in the
-  composer to send as a new message.
+- **Editing a message**: **Edit** on an earlier message puts its text in the composer to send as a
+  new message.
 
-- **The transcript**: your messages, the agent's answers in Markdown, its thinking (folded; Claude
-  Agent sends Claude's thinking summaries, as Claude's apps show them, unless your Claude Code
-  settings set `showThinkingSummaries`), and
-  each step it takes as a card: files read, searches, edits with their diff (**Open Diff** shows
-  it in full), commands with what they're for and their output (its end first; click for the
-  rest). Runs of finished steps fold into one line ("Read 4 files, edited 2"). The agent's plan
-  shows as a checklist, and a plan it asks you to approve shows whole, in Markdown.
+- **The transcript**: your messages, the agent's answers in Markdown, its thinking (folded, when
+  the agent shares it), and each step it takes as a card: files read, searches, edits with their
+  diff (**Open Diff** shows it in full), commands with what they're for and their output (its end
+  first; click for the rest). Runs of finished steps fold into one line ("Read 4 files, edited
+  2"). The agent's plan shows as a checklist, and a plan it asks you to approve shows whole, in
+  Markdown.
 - **Permissions**: when the agent asks before doing something, the card offers the agent's choices
   (Allow, Always Allow, Reject…). A session that waits for you lights its tab and its row, shows
   the question even if you'd scrolled up, and a toast tells you if you're elsewhere.
@@ -96,28 +90,27 @@ their own text size (15 points unless Settings → AI → Sessions → **Text si
   Markdown, Review Changes and Delete.
 - **The composer**: **Enter** sends, **Shift+Enter** starts a new line, **Esc** stops the agent.
   Messages you send while it works wait their turn. Under the text, as in Claude's apps: the
-  permission mode (Claude Agent's Manual, Accept edits, Plan, Auto…; Kuana Agent's Ask, Edit,
-  Plan) and, by the send button, the model with its effort and switches (Fast mode…), each a menu
-  that says what its choices do. Type **@** and part of a name to attach a project file, or **/**
-  for the agent's commands: ↑/↓ pick, Tab or Enter takes the pick, Esc hides the list. Deleting
-  an `@` mention before sending drops its file. The composer grows with what you write, up to a
-  dozen lines.
+  permission mode (the modes come from the agent) and, by the send button, the model with its
+  effort and switches, each a menu that says what its choices do. Type **@** and part of a name to
+  attach a project file, or **/** for the agent's commands: ↑/↓ pick, Tab or Enter takes the pick,
+  Esc hides the list. Deleting an `@` mention before sending drops its file. The composer grows
+  with what you write, up to a dozen lines.
   **↑** in an empty composer brings back your earlier prompts in this project (newest first, from
   any of its sessions); **↓** goes forward again and past the newest back to empty. Text you've
   typed is never replaced: ↑ then just moves the caret.
   **+** attaches the current file, the selection, the open files, the problems, the uncommitted
   changes (Git diff) or a picture file. **⌘V** / **Ctrl+V** with a picture on the clipboard (a
-  screenshot, a design) attaches it too: PNG, JPEG, GIF or WebP, up to 5 MB, for agents that take
-  pictures (Kuana Agent does, on a model that sees images). **Drop** files on the session (from
-  Finder or the file tree) to attach them: text files and pictures join the message; a folder, or
-  a file that's neither, is named in the prompt (`@src/`) for the agent to look at. An attached
-  text file goes up to its first 256 KB, with a note saying how much was left out.
+  screenshot, a design) attaches it too: PNG, JPEG, GIF or WebP, up to 5 MB, for agents that
+  support images. **Drop** files on the session (from Finder or the file tree) to attach them:
+  text files and pictures join the message; a folder, or a file that's neither, is named in the
+  prompt (`@src/`) for the agent to look at. An attached text file goes up to its first 256 KB,
+  with a note saying how much was left out.
 - **Changes**: the cap on the composer's top edge counts the files the agent changed. **Review** opens each
   as a diff against what it was before the session touched it. **Keep All** keeps them, and
   **Reject All** puts every file back as it was. Every agent write is one undoable edit in its open
   document, and Local History keeps the version before it ("Before an agent's edit"). Agents that
-  write files themselves (Claude Agent) are followed too: Kuana keeps each file as it was when the
-  agent's edit comes up. In a mode that doesn't ask first, an edit can land before Kuana hears of
+  write files themselves are followed too: Kuana keeps each file as it was when the agent's edit
+  comes up. In a mode that doesn't ask first, an edit can land before Kuana hears of
   it; Kuana then works out what the file was only where that's certain (the edit's new text is
   there once), and otherwise leaves that file out rather than guess. What each session changed is
   kept with it, so Review, Reject All and Restore still work after Kuana restarts.
@@ -143,36 +136,12 @@ their output shows in the session.
 
 Sessions are kept: each one's transcript is saved as it goes and when Kuana quits. Reopening a
 project brings its session tabs back. Clicking a saved session in the Agents view opens it again.
-An agent that can (Kuana Agent, Claude, others) continues the same conversation; one that can't
-starts afresh, and the session says so.
+Agents that support ACP session/load continue the same conversation; others start afresh, and
+the session says so.
 
 Closing a project or its window stops its sessions (they're saved). Agent sessions work in local
 projects; in a [remote project](remote.md), run an agent in Kuana's terminal there. Claude Code
 run there still [connects to Kuana](editing.md#claude-code).
-
-### Kuana Agent
-
-Kuana's own agent runs in Kuana on the model you chose. It lists and searches the project's files
-(honoring `.gitignore`), reads them, edits them by replacing exact text, writes new ones, runs
-commands, and reads the problems Kuana shows (language servers', linters'), something agents in a
-terminal can't see. It follows the project's instructions in `AGENTS.md`, `CLAUDE.md` or
-`.kuana/agent.md`.
-
-Files an `.aiignore` or `.cursorignore` names (gitignore syntax, in the file's folder or any folder
-above it) are kept away from it: it doesn't list, search, read or change them. Tab completion
-doesn't send them either.
-
-Its modes, under the composer:
-
-| Mode | What it may do |
-| --- | --- |
-| **Ask** (the default) | Asks before each edit and each command |
-| **Edit** | Edits files freely; asks before commands |
-| **Plan** | Reads and plans; changes nothing |
-
-**Always allow** covers edits, or one program (`cargo`, `npm`…), for the rest of the session. The
-model menu switches the session's model. Its conversation with the model is kept in
-`agents/kuana/` in Kuana's config folder, so it continues after a restart.
 
 ### Asking about code
 
@@ -286,10 +255,8 @@ a browser. List them in `settings.json` under `ai`:
 }
 ```
 
-Every agent session gets them: agents from the registry use them in their own way, and Kuana Agent
-starts them with its first prompt and offers their tools to the model. It asks before each tool call
-(**Always allow** covers that tool for the session) and leaves them out in Plan mode. A server that
-doesn't start is noted in the session's thinking. Settings → AI → Tools lists them.
+Every ACP agent session gets them, and each agent uses them in its own way. Settings → AI → Tools
+lists them.
 
 ## Shortcuts
 
@@ -311,13 +278,13 @@ menus.
 
 ## Privacy
 
-Kuana sends your code only where you chose: to your model provider when you use Kuana Agent,
-Inline Assist, tab completion, commit messages or conflict resolution, and to the agents you start,
-which talk to their own services. Claude Code and Gemini CLI reach Kuana over a connection on your
-own machine; what they send on goes through them. Keys stay in the keychain. Agents run on your machine as your user, so the
-permissions they ask for matter: Kuana Agent asks before edits and commands unless you allow them.
-In [Restricted Mode](settings.md#project-trust), Kuana Agent works as in any project; external
-agents are your own programs and run as you start them.
+Kuana sends your code only where you chose: to your model provider for Inline Assist, tab
+completion, commit messages, conflict resolution and dictation on Linux, and to the agents you
+start, which talk to their own services. Claude Code and Gemini CLI reach Kuana over a connection
+on your own machine; what they send on goes through them. Keys stay in the keychain. Agents run on
+your machine as your user, so the permissions they ask for matter: they ask before edits and
+commands unless you allow it. In [Restricted Mode](settings.md#project-trust), external agents are
+your own programs and run as you start them.
 
 Dictation listens only while the mic is lit. On macOS it's turned into text on the Mac where your
 language allows, else by Apple; on Windows by Windows' online speech recognition; on Linux the

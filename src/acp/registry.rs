@@ -10,8 +10,18 @@ use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 use serde::{Deserialize, Serialize};
 
 pub const REGISTRY_URL: &str = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
+/// The agents Kuana offers from the registry.
+pub const ALLOWED: &[&str] = &["opencode", "codex-acp", "gemini"];
 /// How long the cached registry is good for.
 const FRESH_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+
+pub fn is_allowed(id: &str) -> bool {
+    ALLOWED.contains(&id)
+}
+
+fn allowed(entries: Vec<Entry>) -> Vec<Entry> {
+    entries.into_iter().filter(|e| is_allowed(&e.id)).collect()
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -139,11 +149,9 @@ pub fn fallback() -> Vec<Entry> {
         },
     };
     vec![
-        npx("claude-acp", "Claude Agent", "Anthropic's Claude, as in Claude Code", "@agentclientprotocol/claude-agent-acp", &[]),
-        npx("codex-acp", "Codex", "OpenAI's coding agent", "@agentclientprotocol/codex-acp", &[]),
-        npx("gemini", "Gemini CLI", "Google's Gemini CLI", "@google/gemini-cli", &["--acp"]),
-        npx("github-copilot-cli", "GitHub Copilot", "GitHub Copilot's agent", "@github/copilot", &["--acp"]),
-        npx("qwen-code", "Qwen Code", "Alibaba's Qwen Code", "@qwen-code/qwen-code", &["--acp"]),
+        npx("opencode", "OpenCode", "The open source coding agent", "opencode-ai", &["acp"]),
+        npx("codex-acp", "Codex", "ACP adapter for OpenAI's coding assistant", "@agentclientprotocol/codex-acp", &[]),
+        npx("gemini", "Gemini CLI", "Google's official CLI for Gemini", "@google/gemini-cli", &["--acp"]),
     ]
 }
 
@@ -163,7 +171,7 @@ pub fn load() -> Vec<Entry> {
         .and_then(|t| t.elapsed().ok())
         .is_some_and(|age| age < FRESH_FOR);
     if fresh && let Some(agents) = &cached {
-        return agents.clone();
+        return allowed(agents.clone());
     }
     if !cfg!(test)
         && let Ok(bytes) = crate::updater::fetch(REGISTRY_URL)
@@ -173,9 +181,9 @@ pub fn load() -> Vec<Entry> {
             let _ = std::fs::create_dir_all(path.parent().unwrap_or(path));
             let _ = crate::state::write_atomic(path, &bytes);
         }
-        return agents;
+        return allowed(agents);
     }
-    cached.unwrap_or_else(fallback)
+    cached.map(allowed).unwrap_or_else(fallback)
 }
 
 #[cfg(test)]
@@ -226,10 +234,18 @@ mod tests {
     }
 
     #[test]
-    fn the_fallback_has_the_main_agents() {
-        let ids: Vec<String> = fallback().into_iter().map(|e| e.id).collect();
-        for id in ["claude-acp", "codex-acp", "gemini"] {
-            assert!(ids.contains(&id.to_string()));
-        }
+    fn only_the_allowed_agents_are_offered() {
+        let agents = parse(SAMPLE.as_bytes()).unwrap();
+        assert_eq!(agents.len(), 4);
+        let filtered: Vec<String> = allowed(agents).into_iter().map(|e| e.id).collect();
+        assert_eq!(filtered, ["gemini"]);
+
+        let fallback = fallback();
+        let ids: Vec<&str> = fallback.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ALLOWED);
+        assert!(fallback.iter().all(|e| is_allowed(&e.id)));
+        assert!(matches!(fallback[0].install_kind(), Some(Kind::Npm(p)) if p.package == "opencode-ai" && p.args == ["acp"]));
+        assert!(matches!(fallback[1].install_kind(), Some(Kind::Npm(p)) if p.package == "@agentclientprotocol/codex-acp" && p.args.is_empty()));
+        assert!(matches!(fallback[2].install_kind(), Some(Kind::Npm(p)) if p.package == "@google/gemini-cli" && p.args == ["--acp"]));
     }
 }

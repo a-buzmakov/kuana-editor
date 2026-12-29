@@ -90,12 +90,22 @@ impl Workspace {
         self.problems_height.min(panel_max_height(self.viewport.height)).max(px(90.).min(self.problems_height))
     }
 
+    /// The Problems dock's height as shown: the saved height, less what the
+    /// sidebar view above and the window's status bar need in a short window.
+    pub(super) fn shown_sidebar_problems_height(&self) -> Pixels {
+        let max = sidebar_problems_max_height(self.viewport.height);
+        self.sidebar_problems_height
+            .min(max)
+            .max(px(SIDEBAR_PROBLEMS_MIN_HEIGHT).min(self.sidebar_problems_height))
+    }
+
     /// An invisible grab area over the gap after an island; only the cursor
     /// shows it. It's `GAP` wide, centered on the gap, so a Classic layout's
     /// 1px line is as easy to grab.
     pub(super) fn resize_handle(&self, edge: Edge, cx: &mut Context<Self>) -> impl IntoElement {
         let id: gpui::SharedString = match edge {
             Edge::Problems => "resize-problems".into(),
+            Edge::SidebarProblems => "resize-sidebar-problems".into(),
             Edge::Sidebar => "resize-sidebar".into(),
             Edge::SecondSidebar => "resize-second-sidebar".into(),
             Edge::Split { split, ix, .. } => format!("resize-split-{split:?}-{ix}").into(),
@@ -106,7 +116,7 @@ impl Workspace {
         let beyond_area = beyond_slot - px(crate::ui::area_border(theme));
         let handle = div().id(id).absolute();
         let handle = match edge {
-            Edge::Problems => handle.top(beyond_area).left_0().right_0().h(px(GAP)).cursor(CursorStyle::ResizeUpDown),
+            Edge::Problems | Edge::SidebarProblems => handle.top(beyond_area).left_0().right_0().h(px(GAP)).cursor(CursorStyle::ResizeUpDown),
             // In the gap between the sidebar and the editor, whichever side it's on.
             Edge::Sidebar if self.sidebar_on_right(cx) => {
                 handle.top_0().bottom_0().left(beyond_area).w(px(GAP)).cursor(CursorStyle::ResizeLeftRight)
@@ -137,6 +147,7 @@ impl Workspace {
                 let (start, size) = match edge {
                     // From the size shown, which a small window may have cut.
                     Edge::Problems => (e.position.y, ws.shown_panel_height()),
+                    Edge::SidebarProblems => (e.position.y, ws.shown_sidebar_problems_height()),
                     Edge::Sidebar => (e.position.x, ws.shown_sidebar_width()),
                     Edge::SecondSidebar => (e.position.x, ws.shown_second_width().unwrap_or(ws.second_width)),
                     // A double click evens the split out (as VS Code's sashes do).
@@ -206,7 +217,7 @@ impl Workspace {
     /// and an element's cursor loses to the editor's or the diff's under it.
     fn resize_tracker(&self, resize: Resize, cx: &Context<Self>) -> impl IntoElement {
         let cursor = match resize.edge {
-            Edge::Problems => CursorStyle::ResizeUpDown,
+            Edge::Problems | Edge::SidebarProblems => CursorStyle::ResizeUpDown,
             Edge::Sidebar | Edge::SecondSidebar => CursorStyle::ResizeLeftRight,
             Edge::Split { axis: Axis::Row, .. } => CursorStyle::ResizeLeftRight,
             Edge::Split { axis: Axis::Column, .. } => CursorStyle::ResizeUpDown,
@@ -239,6 +250,11 @@ impl Workspace {
             Edge::Problems => {
                 // Keep room for the tab bar and a few editor lines above the panel.
                 self.problems_height = (resize.size + (resize.start - event.position.y)).clamp(px(90.), panel_max_height(viewport.height).max(px(90.)));
+            }
+            Edge::SidebarProblems => {
+                // Keep room for the sidebar view above the Problems dock.
+                self.sidebar_problems_height = (resize.size + (resize.start - event.position.y))
+                    .clamp(px(SIDEBAR_PROBLEMS_MIN_HEIGHT), sidebar_problems_max_height(viewport.height));
             }
             Edge::Sidebar => {
                 // Leave the editor a pane's width. On the right, dragging left
@@ -297,6 +313,13 @@ fn panel_max_height(height: Pixels) -> Pixels {
     height - px(EDITOR_MIN_HEIGHT + STATUSBAR_HEIGHT + GAP)
 }
 
+/// The tallest the Problems dock may be in a window `height` tall: the
+/// sidebar view above it keeps its tab room and a few rows, the status bar
+/// its room.
+fn sidebar_problems_max_height(height: Pixels) -> Pixels {
+    (height - px(TAB_STRIP_HEIGHT + SIDEBAR_BODY_MIN_HEIGHT + STATUSBAR_HEIGHT + GAP)).max(px(SIDEBAR_PROBLEMS_MIN_HEIGHT))
+}
+
 impl Focusable for Workspace {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -311,8 +334,8 @@ impl Render for Workspace {
         // frame: hidden in More or Zen mode, the dropdown mustn't open where
         // it was.
         self.run_button_bounds.set(None);
-        // The Problems panel lists the active file's diagnostics.
-        if self.shows(BottomPanel::Problems) {
+        // The Problems dock lists the active file's diagnostics.
+        if self.show_problems {
             let active = self.active_editor(cx);
             self.problems.update(cx, |p, cx| p.set_editor(active, cx));
         }
@@ -331,7 +354,6 @@ impl Render for Workspace {
         let theme = Theme::get(cx).clone();
         let modal = self.render_modal(window, cx);
         let toasts = self.render_toasts(cx);
-        let terminal_panel = self.shows(BottomPanel::Terminal).then(|| self.render_terminal_panel(cx).into_any_element());
         let panes = self.render_panes(window, cx).into_any_element();
         let sidebar_right = self.sidebar_on_right(cx);
         let sidebar_block = self.has_sidebar_block(cx);
@@ -574,7 +596,8 @@ impl Render for Workspace {
                     .when(zen_column.is_some(), |el| el.justify_center())
                     .gap(px(layout_gap(&theme)))
                     // The activity bar and the sidebar keep their full height on
-                    // either side; the bottom panels stay under the editor area.
+                    // either side (the Problems dock sits under the sidebar
+                    // view); the bottom panels stay under the editor area.
                     .when(sidebar_block && !sidebar_right, |el| el.child(self.render_sidebar_block(window, cx)))
                     .when(sidebar_right, |el| el.children(second.take()))
                     .child(
@@ -586,10 +609,7 @@ impl Render for Workspace {
                             .when_some(zen_column, |el, width| el.max_w(px(width)))
                             .gap(px(layout_gap(&theme)))
                             .child(div().flex_1().min_h_0().child(panes))
-                            .when(self.shows(BottomPanel::Problems), |el| el.child(self.render_problems(cx)))
                             .when(self.shows(BottomPanel::Results), |el| el.child(self.render_results(cx)))
-                            .when(self.shows(BottomPanel::Terminal), |el| el.child(terminal_panel.unwrap()))
-                            .when(self.shows(BottomPanel::GitLog), |el| el.child(self.render_git_log_panel(cx)))
                             .when(self.shows(BottomPanel::Debug), |el| el.children(self.render_debug_panel(cx)))
                             .when(self.shows(BottomPanel::Database), |el| el.child(self.render_database_results(cx)))
                             .when(self.shows(BottomPanel::Extension), |el| el.child(self.render_extension_panel(cx))),
@@ -623,6 +643,22 @@ impl Render for Workspace {
                 .absolute()
                 .size_0()
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidebar_problems_max_height_keeps_the_sidebar_view_some_room() {
+        let height = px(500.);
+        assert_eq!(
+            sidebar_problems_max_height(height),
+            height - px(TAB_STRIP_HEIGHT + SIDEBAR_BODY_MIN_HEIGHT + STATUSBAR_HEIGHT + GAP)
+        );
+        // Never below the dock's own minimum, however short the window.
+        assert_eq!(sidebar_problems_max_height(px(100.)), px(SIDEBAR_PROBLEMS_MIN_HEIGHT));
     }
 }
 

@@ -263,7 +263,7 @@ pub enum Icon {
     Settings,
     Type,
     Stop,
-    /// AI: Kuana Agent, Inline Assist, generated text.
+    /// AI: agents, Inline Assist, generated text.
     Sparkle,
     /// Dictation.
     Mic,

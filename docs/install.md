@@ -80,7 +80,10 @@ The icon (a purple serif K with a pastel painted peacock) lives in [`assets/app-
 Released builds check for updates shortly after launch and every few hours (unless
 `auto_update` is `false`; **Check for Updates…** works either way), download in the background
 and show **Restart to Update** in the status bar. They only install an update whose
-`latest.json` carries a valid signature from the key in `src/updater.rs`. Builds from source
+`latest.json` carries a valid signature from the key in `src/updater.rs`. Updates come from
+[`a-buzmakov/kuana-editor`](https://github.com/a-buzmakov/kuana-editor/releases): merges to
+`main` publish signed rolling builds under the same version with a new commit, so an installed
+build updates itself to those too, as well as to versioned tag releases. Builds from source
 don't update themselves. **About Kuana** (first in the app menu, and in Find Action) shows the
 version and the commit it was built from; **Copy Version** copies both for bug reports.
 
@@ -108,18 +111,19 @@ certificate by the [SignPath Foundation](https://signpath.org).
 Kuana has no account and no telemetry, and it never sends information about you or your code
 to Kuana's developers. It connects to other services only for these:
 
-- **Updates:** checks [GitHub Releases](https://github.com/berkayakin/kuana-editor/releases) for a
-  new version (`auto_update: false` turns this off).
+- **Updates:** checks
+  [GitHub Releases](https://github.com/a-buzmakov/kuana-editor/releases) for a newer version or
+  rolling `main` build (`auto_update: false` turns this off).
 - **Extensions:** reads the [extension registry](https://github.com/berkayakin/kuana-extensions)
   and downloads the extensions you install, and their updates.
 - **Language servers and tools:** downloads one you install with a click (from GitHub, npm or
   Go's module proxy), and the WebAssembly toolchain for extension grammars after asking.
 - **GitHub Copilot:** only when you turn it on and sign in; it then sends your code to GitHub
   under GitHub's terms.
-- **AI:** only once you choose a model provider (Settings → AI) or start an agent. Kuana Agent,
-  Inline Assist, tab completion, commit messages and conflict resolution send the code they work on
-  to the provider you chose, with your key; agents you start talk to their own services. Installing
-  an agent downloads it (from npm, the release its registry entry names, or through `uv`).
+- **AI:** only once you choose a model provider (Settings → AI) or start an agent. Inline Assist,
+  tab completion, commit messages and conflict resolution send the code they work on to the
+  provider you chose, with your key; agents you start talk to their own services. Installing an
+  agent downloads it (from npm, the release its registry entry names, or through `uv`).
 - **Agent registry:** the list of agents to install, read from the
   [ACP registry](https://agentclientprotocol.com) at most once a day; nothing about you or your code
   goes with it.

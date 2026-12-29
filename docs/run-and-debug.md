@@ -2,9 +2,14 @@
 
 ## Terminal
 
-**Terminal** (⌥F12 / Alt+F12, or its button on the activity bar) opens a shell in the project folder in
-the bottom panel, which it shares with Problems. Press it again to jump between the terminal and
-the editor. Each **+** tab is its own shell; a tab closes when its shell exits.
+**Terminal** (⌥F12 / Alt+F12, or its button on the activity bar) opens a shell tab in the active
+pane, or focuses a terminal tab there (else in another pane). Pressed on a terminal tab, it switches
+the pane to another tab, or stays put when the pane has no other kind of tab. Terminal tabs are pane tabs
+like an editor's: drag them to reorder or move them between panes, split a pane to put a terminal in
+its own pane, and close one from its tab's menu or close button. **New Terminal** opens a shell in
+the active pane; **Split Terminal** splits the active terminal into a new pane beside it, with a
+fresh shell in the same folder. Closing a tab asks first while a command is running in it; a tab
+whose shell exits closes by itself.
 
 While the terminal has focus, keys go to the shell: Ctrl shortcuts (Ctrl+R history search, Ctrl+F,
 Ctrl+E…) aren't taken by Kuana, except a few for getting around (⌥F12, tab switching, Find Action).
@@ -14,16 +19,15 @@ from the theme's `terminal_*` keys.
 
 Hold ⌘ (Ctrl on Windows/Linux) over a URL or a file path in the output, such as a compiler's
 `src/main.rs:12:5`, to underline it, and click to open it: URLs in the browser, files in the editor
-at that line and column. Paths are relative to the terminal's folder and must exist. The split
-button above the terminal (or **Split Terminal** in Find Action) opens a shell in a new group beside
-the current one, with its own tabs; a group goes away with its last tab.
+at that line and column. Paths are relative to the terminal's folder and must exist.
 
 Right-click a terminal tab to **Rename** it (empty goes back to the shell's own title), clear it,
-open a new or split terminal, or close it, the others, the tabs to its right or all of its group's
-tabs; Run tabs also get **Stop** or **Rerun**. Each project remembers its terminals: how many,
-their names, which are split into groups, the folder each shell was in (after a `cd`) and whether
-the panel was open. They start again when the project opens (or when the panel first opens).
-Run tabs aren't brought back.
+open a new or split terminal, or close it, the others, the tabs to its right or all of its pane's
+tabs; Run tabs also get **Stop** or **Rerun**. Right-click the output for Copy, Paste, Select All,
+Copy Command Output, Find, Clear, Stop or Rerun, New Terminal and Split Terminal. Each project
+remembers its terminals: they come back as tabs in their saved panes, with their names and the
+folders their shells were in (after a `cd`). They start again when the project opens. Run tabs
+aren't brought back.
 
 **Find** (⌘F / Ctrl+Shift+F in the terminal; the selection becomes the query) highlights matches in
 the scrollback and on screen and jumps to the newest; ↵ or ↑ goes to older ones, ⇧↵ or ↓ to newer,
@@ -54,7 +58,7 @@ current file's tests. **Rerun Last** (Find Action) repeats the last one (run or 
 **Stop** (⌘F2 / Ctrl+F2) interrupts it.
 
 The activity bar at the window's side has Run, Debug and, while something runs, Stop above the
-bottom panels' toggles. Run (⌃R / Shift+F10) and Debug (⌃D / Shift+F9) run the **selected configuration**, by default **Current
+panel toggles. Run (⌃R / Shift+F10) and Debug (⌃D / Shift+F9) run the **selected configuration**, by default **Current
 File**: the file you're in, as a whole (its program, all of a test file's tests, or the script
 itself). To pick another, open the dropdown with the ▾ in Run's corner, a right-click on Run or
 Debug, or **Choose Run Configuration…** in Find Action. It lists Current File, the five most
@@ -66,8 +70,9 @@ selection and opens the same dropdown. When Current File has nothing to run (a l
 README), Run opens the dropdown instead.
 
 Each run gets a terminal tab named after it, which stays open with the exit code when it ends and
-shows ▶ while running, ✓ on success and ✕ on failure. Running the same thing again reuses its tab.
-Unsaved files are saved first. Add your own commands in `settings.json`:
+shows ▶ while running, ✓ on success and ✕ on failure. A new run opens in a pane split below the
+active pane, without taking focus from the editor; running the same thing again replaces its tab in
+place. Unsaved files are saved first. Add your own commands in `settings.json`:
 
 ```jsonc
 "run_configurations": [
@@ -114,8 +119,9 @@ gutter, Run… or your own configurations), Kuana reads its results from the out
 
 **Rerun Failed Tests** (Find Action) does the same for the last test run from anywhere.
 
-When a run ends, the errors and warnings in its output go to **Problems** (under the run's name,
-below the current file's own), each opening its file at the line: rustc and cargo messages, Rust
+When a run ends, the errors and warnings in its output go to **Problems** (the dock under the
+sidebar, under the run's name, below the current file's own), each opening its file at the line:
+rustc and cargo messages, Rust
 panics, `tsc`, Python tracebacks, Node stack traces, and the common `file:line:col: message` of Go,
 gcc/clang and linters. The status bar's counts include them. The next run replaces them; one that
 reports nothing clears them.

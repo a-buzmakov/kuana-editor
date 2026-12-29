@@ -94,7 +94,7 @@ impl Workspace {
     /// The width the second sidebar may take: what the sidebar and a pane's
     /// width leave of the window.
     pub(super) fn second_room(&self) -> Pixels {
-        let sidebar = if self.show_sidebar { self.shown_sidebar_width() + px(GAP) } else { px(0.) };
+        let sidebar = if self.show_sidebar || self.show_problems { self.shown_sidebar_width() + px(GAP) } else { px(0.) };
         self.viewport.width - px(self.activity_width + 2. * GAP + MIN_PANE_WIDTH) - sidebar
     }
 

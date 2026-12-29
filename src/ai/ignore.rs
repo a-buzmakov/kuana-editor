@@ -1,7 +1,7 @@
 //! Files kept away from AI: `.aiignore` and `.cursorignore` files (gitignore
-//! syntax) in a file's folder or any folder above it name what Kuana's agent
-//! may not list, search, read or change and what tab completion doesn't send.
-//! Each ignore file is read once and again only when it changes.
+//! syntax) in a file's folder or any folder above it name what AI features
+//! (tab completion, conflict resolution) must not send. Each ignore file is
+//! read once and again only when it changes.
 
 use std::{
     collections::HashMap,

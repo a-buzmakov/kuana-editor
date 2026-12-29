@@ -110,9 +110,12 @@ background fetch never does, and stays quiet instead.
 - **Your changes after a pull:** when local changes don't fit over the commits a pull brings
   in, the commits still come in and the changes are put back conflicted (and kept in a stash).
   The banner says so; once the conflicts are resolved it offers **Drop Stash**.
-- **Log** (⌘9 / Alt+9, or its button at the top right): commits of all branches (toggle) with a branch
-  graph, branch and tag labels, and a filter by message, author, hash or branch. Select a commit
-  for its message, author, date, hash (copy) and changed files; click a file for its diff.
+- **Log** (⌘9 / Alt+9, the activity bar's button, or Git → Log): opens as an editor-area tab. It
+  shows commits of all branches (toggle) with a branch graph, branch and tag labels, and a filter
+  by message, author, hash or branch. Select a commit for its message, author, date, hash (copy)
+  and changed files; click a file for its diff. Like any tab it can be dragged, reordered, moved
+  between panes, split right or down, closed, and comes back with the project's session. Pressing
+  ⌘9 while it is the active tab closes it; otherwise it brings an open log tab forward.
   Right-click a commit to copy its hash, **Checkout Revision** (detached HEAD), create a **New
   Branch…** or **New Tag…** there, **Cherry-Pick** it onto the current branch, **Revert** it, or
   **Reset Here** soft (changes kept staged), mixed (kept unstaged) or hard (discarded, after
@@ -128,7 +131,8 @@ background fetch never does, and stays quiet instead.
   Questions about something that can't be undone (a hard reset, rolling back, dropping a stash,
   deleting a branch with commits no other branch has) have **Cancel** as the default: Return
   doesn't confirm them.
-  **Show History** (editor right-click menu, Git menu) lists one file's commits, following renames.
+  **Show History** (editor right-click menu, Git menu, Commit view) lists one file's commits,
+  following renames, in the open Git Log tab or a new one titled **History · file**.
 - **Several repositories:** in a project of several folders, each folder's repository is
   found and kept apart. The gutter, inline blame, the file tree's colors and the background fetch
   cover every one. The Commit panel, the branch in the title bar, the log and Git operations are

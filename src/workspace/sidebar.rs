@@ -92,10 +92,10 @@ impl Workspace {
 
         let body = self.render_view_body(self.sidebar_mode, cx);
 
-        crate::ui::area_joined(&theme, self.view_tab_joint(cx))
+        crate::ui::area(&theme)
             .w(self.shown_sidebar_width())
-            .flex_shrink_0()
-            .h_full()
+            .flex_1()
+            .min_h_0()
             .children(header)
             .child(body)
             // Deferred so the grab area sits above the editor it overlaps.

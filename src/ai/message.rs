@@ -1,6 +1,6 @@
 //! A conversation as Kuana keeps it, whatever provider it goes to: what's
-//! sent ([`Request`]), what streams back ([`StreamEvent`]), and the reply
-//! those events add up to ([`Accumulator`] → [`Reply`]).
+//! sent ([`Request`]), what streams back ([`StreamEvent`]), and (in tests) the
+//! reply those events add up to.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -108,12 +108,8 @@ pub struct Usage {
     pub cache_write: u64,
 }
 
+#[cfg(test)]
 impl Usage {
-    /// Tokens the request held: what's counted against the context window.
-    pub fn context(&self) -> u64 {
-        self.input + self.cache_read + self.cache_write + self.output
-    }
-
     fn add(&mut self, other: Usage) {
         // Providers report running totals in later events; the larger wins.
         self.input = self.input.max(other.input);
@@ -152,6 +148,7 @@ pub enum StreamEvent {
 }
 
 /// A finished reply.
+#[cfg(test)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Reply {
     pub parts: Vec<Part>,
@@ -162,8 +159,8 @@ pub struct Reply {
     pub invalid_tool_inputs: Vec<String>,
 }
 
+#[cfg(test)]
 impl Reply {
-    #[cfg(test)]
     pub fn text(&self) -> String {
         Message { role: Role::Assistant, content: self.parts.clone() }.text()
     }
@@ -176,6 +173,7 @@ impl Reply {
     }
 }
 
+#[cfg(test)]
 enum Building {
     Text(String),
     Thinking(String, Option<String>),
@@ -184,6 +182,7 @@ enum Building {
 }
 
 /// Adds stream events up into the reply.
+#[cfg(test)]
 #[derive(Default)]
 pub struct Accumulator {
     parts: Vec<(usize, Building)>,
@@ -192,6 +191,7 @@ pub struct Accumulator {
     error: Option<String>,
 }
 
+#[cfg(test)]
 impl Accumulator {
     pub fn push(&mut self, event: &StreamEvent) {
         match event {

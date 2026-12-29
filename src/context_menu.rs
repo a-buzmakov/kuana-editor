@@ -530,7 +530,7 @@ impl ContextMenu {
             .p_1()
             .flex()
             .flex_col()
-            .bg(theme.elevated)
+            .bg(theme.elevated_surface())
             .border_1()
             .border_color(gpui::Hsla::from(theme.border).alpha(0.85))
             .rounded(px(10.))

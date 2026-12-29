@@ -87,7 +87,11 @@ impl Workspace {
         };
         // The AI's answers were for the other one's files.
         self.ai_conflicts_ended(cx);
-        self.git_log.update(cx, |l, cx| l.set_repo(repo.clone(), cx));
+        for log in self.git_logs(cx) {
+            log.update(cx, |l, cx| {
+                l.set_repo(repo.clone(), cx);
+            });
+        }
         self.git_panel.update(cx, |p, cx| {
             p.set_repo(repo, project, cx);
             p.set_status(Arc::new(RepoStatus::default()), cx);
@@ -505,8 +509,8 @@ impl Workspace {
     /// Git panel, the log and the diff view.
     fn show_status(&mut self, store: &Entity<GitStore>, changed: &StatusChange, cx: &mut Context<Self>) {
         let shown = *store == self.git;
-        if shown && changed.branch_moved && self.shows(BottomPanel::GitLog) {
-            self.git_log.update(cx, |l, cx| l.reload(cx));
+        if shown && changed.branch_moved {
+            self.reload_git_logs(cx);
         }
         self.decorate_tree(cx);
         let repo = store.read(cx).repo().cloned();
@@ -934,39 +938,37 @@ impl Workspace {
         ) {
             self.reload_changed_files(cx);
         }
-        if self.shows(BottomPanel::GitLog)
-            && matches!(
-                op,
-                GitOp::Commit { .. }
-                    | GitOp::Fetch
-                    | GitOp::Pull(_)
-                    | GitOp::Sync(_)
-                    | GitOp::Push
-                    | GitOp::PushNow { .. }
-                    | GitOp::Checkout(_)
-                    | GitOp::CreateBranch(_)
-                    | GitOp::Merge(_)
-                    | GitOp::Rebase(_)
-                    | GitOp::Abort(_)
-                    | GitOp::Continue(_)
-                    | GitOp::RemoveRemote(_)
-                    | GitOp::EditRemote { .. }
-                    | GitOp::DeleteBranch { .. }
-                    | GitOp::DeleteRemoteBranch(_)
-                    | GitOp::UndoCommit
-                    | GitOp::EditHistory { .. }
-                    | GitOp::RenameBranch { .. }
-                    | GitOp::Stash { .. }
-                    | GitOp::CheckoutCommit(_)
-                    | GitOp::CheckoutPull(_)
-                    | GitOp::BranchAt { .. }
-                    | GitOp::TagAt { .. }
-                    | GitOp::CherryPick(_)
-                    | GitOp::Revert(_)
-                    | GitOp::Reset { .. }
-            )
-        {
-            self.git_log.update(cx, |l, cx| l.reload(cx));
+        if matches!(
+            op,
+            GitOp::Commit { .. }
+                | GitOp::Fetch
+                | GitOp::Pull(_)
+                | GitOp::Sync(_)
+                | GitOp::Push
+                | GitOp::PushNow { .. }
+                | GitOp::Checkout(_)
+                | GitOp::CreateBranch(_)
+                | GitOp::Merge(_)
+                | GitOp::Rebase(_)
+                | GitOp::Abort(_)
+                | GitOp::Continue(_)
+                | GitOp::RemoveRemote(_)
+                | GitOp::EditRemote { .. }
+                | GitOp::DeleteBranch { .. }
+                | GitOp::DeleteRemoteBranch(_)
+                | GitOp::UndoCommit
+                | GitOp::EditHistory { .. }
+                | GitOp::RenameBranch { .. }
+                | GitOp::Stash { .. }
+                | GitOp::CheckoutCommit(_)
+                | GitOp::CheckoutPull(_)
+                | GitOp::BranchAt { .. }
+                | GitOp::TagAt { .. }
+                | GitOp::CherryPick(_)
+                | GitOp::Revert(_)
+                | GitOp::Reset { .. }
+        ) {
+            self.reload_git_logs(cx);
         }
         // Staging part of a file may leave its status as it was.
         if matches!(op, GitOp::StageLines { .. } | GitOp::UnstageLines { .. }) {
@@ -1366,15 +1368,9 @@ impl Workspace {
         }
     }
 
-    pub(super) fn toggle_problems(&mut self, _: &ToggleProblems, window: &mut Window, cx: &mut Context<Self>) {
-        // The terminal it replaces had the keyboard; the file gets it back.
-        let had_terminal = self.shows(BottomPanel::Terminal);
-        self.toggle_bottom(BottomPanel::Problems);
-        if had_terminal && self.shows(BottomPanel::Problems) {
-            self.focus_active(window, cx);
-        }
-        self.save_state(cx);
-        cx.notify();
+    pub(super) fn toggle_problems(&mut self, _: &ToggleProblems, _: &mut Window, cx: &mut Context<Self>) {
+        let show = !self.show_problems;
+        self.set_problems_shown(show, cx);
     }
 }
 

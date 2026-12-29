@@ -112,6 +112,10 @@ pub struct Settings {
     /// How much decoration the interface draws (`VisualEffects`); see
     /// `Settings::visual_effects`.
     pub visual_effects: Option<VisualEffects>,
+    /// How opaque frosted glass layers are, in percent (20–100, default 86).
+    /// Only the user's settings; applies with Full visual effects in the
+    /// Modern style.
+    pub glass_opacity: Option<f32>,
     /// The switch `visual_effects` replaced: `true` reads as Minimal. Kept so
     /// a settings.json that has it still works; writing the level removes it.
     pub reduce_visual_effects: Option<bool>,
@@ -297,15 +301,16 @@ impl EditPredictionProvider {
 }
 
 /// How much decoration the interface draws, from most to least. Each level
-/// drops one more kind of effect: gradients first (the most decorative),
-/// then the shadows, glows and animations that also give depth and focus cues.
+/// drops one more kind of effect: frosted glass and gradients first (the most
+/// decorative), then the shadows, glows and animations that also give depth
+/// and focus cues.
 #[derive(Deserialize, JsonSchema, Default, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
 pub enum VisualEffects {
-    /// Gradients, shadows, glows and animations.
+    /// Frosted glass in the Modern style, gradients, shadows, glows and animations.
     #[default]
     Full,
-    /// Solid colors instead of gradients.
+    /// Solid colors instead of frosted glass and gradients.
     Reduced,
     /// Also no shadows or glows, and changes are instant.
     Minimal,
@@ -597,6 +602,10 @@ pub const AGENT_FONT_SIZES: std::ops::RangeInclusive<f32> = 11.0..=22.0;
 pub const DEFAULT_ZEN_WIDTH: f32 = 100.;
 /// The narrowest and widest it may be set to.
 pub const ZEN_WIDTHS: (f32, f32) = (40., 240.);
+/// Opacity of frosted glass layers in percent unless set (`glass_opacity`),
+/// and the range it's held to.
+pub const DEFAULT_GLASS_OPACITY: f32 = 86.;
+pub const GLASS_OPACITIES: (f32, f32) = (20., 100.);
 
 const TOP_LEVEL_KEYS: &[&str] = &[
     "theme",
@@ -630,6 +639,7 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "vim_mode",
     "icon_theme",
     "visual_effects",
+    "glass_opacity",
     "reduce_visual_effects",
     "sidebar_dock",
     "open_folder_in",
@@ -800,6 +810,12 @@ impl Settings {
         } else {
             VisualEffects::Full
         })
+    }
+
+    /// The opacity of frosted glass layers, in percent: 86 unless set, held
+    /// to `GLASS_OPACITIES` (20–100).
+    pub fn glass_opacity(&self) -> f32 {
+        self.glass_opacity.unwrap_or(DEFAULT_GLASS_OPACITY).clamp(GLASS_OPACITIES.0, GLASS_OPACITIES.1)
     }
 
     /// Whether agent sessions notify (`agent_notifications`, on unless set).
@@ -1041,6 +1057,7 @@ impl Settings {
             "vim_mode" => self.vim_mode.is_some(),
             "icon_theme" => self.icon_theme.is_some(),
             "visual_effects" => self.visual_effects.is_some() || self.reduce_visual_effects.is_some(),
+            "glass_opacity" => self.glass_opacity.is_some(),
             "sidebar_dock" => self.sidebar_dock.is_some(),
             "open_folder_in" => self.open_folder_in.is_some(),
             "preview_tabs" => self.preview_tabs.is_some(),
@@ -1477,10 +1494,10 @@ pub const SETTINGS_TEMPLATE: &str = r##"// Kuana settings. Changes apply when yo
   // "openai", "groq" or "custom" for a Whisper server, with its model).
   // "dictation": { "language": "en-US", "engine": "system", "provider": "openai", "model": "gpt-4o-mini-transcribe" },
 
-  // AI: the model provider Kuana's agent, inline assist and commit messages
-  // use. Nothing is sent anywhere until a provider is chosen; keys live in the
-  // system keychain (Settings → AI), or come from the provider's environment
-  // variable (ANTHROPIC_API_KEY, OPENAI_API_KEY…).
+  // AI: the model provider inline assist, tab completion, commit messages and
+  // conflict resolution use. Nothing is sent anywhere until a provider is
+  // chosen; keys live in the system keychain (Settings → AI), or come from
+  // the provider's environment variable (ANTHROPIC_API_KEY, OPENAI_API_KEY…).
   // "ai": { "provider": "anthropic", "model": "claude-opus-5-5", "effort": "medium",
   //         "providers": { "ollama": { "url": "http://localhost:11434/v1" } },
   //         // MCP servers every agent session gets (their tools):
@@ -1488,10 +1505,14 @@ pub const SETTINGS_TEMPLATE: &str = r##"// Kuana settings. Changes apply when yo
 
   // File icons from an extension's icon theme (Zed's format), by name.
   // "icon_theme": "Soft Charmed Icons",
-  // How much decoration the interface draws: "full", "reduced" (solid
-  // colors instead of gradients) or "minimal" (also no shadows, glows or
-  // animations).
+  // How much decoration the interface draws: "full" (frosted glass in the
+  // Modern style, gradients, shadows, glows and animations), "reduced" (solid
+  // colors instead of gradients and glass) or "minimal" (also no shadows,
+  // glows or animations).
   // "visual_effects": "full",
+  // How opaque frosted islands and chrome are, in percent (20 to 100); lower
+  // is more see-through. Applies with Full visual effects in the Modern style.
+  // "glass_opacity": 86,
   // Which side of the editor the sidebar (Files, Commit) sits on: "left" or
   // "right".
   // "sidebar_dock": "left",
@@ -2080,6 +2101,20 @@ mod tests {
         // Only Full draws gradients; only Minimal drops shadows, glows and animations.
         assert!(VisualEffects::Full.gradients() && !VisualEffects::Reduced.gradients() && !VisualEffects::Minimal.gradients());
         assert!(!VisualEffects::Full.minimal() && !VisualEffects::Reduced.minimal() && VisualEffects::Minimal.minimal());
+    }
+
+    #[test]
+    fn reads_glass_opacity_defaults_clamps_and_template() {
+        let opacity = |json: &str| Settings::parse(json).unwrap().glass_opacity();
+        assert_eq!(opacity("{}"), 86.);
+        assert_eq!(opacity(r#"{"glass_opacity": 5}"#), 20.);
+        assert_eq!(opacity(r#"{"glass_opacity": 500}"#), 100.);
+        assert_eq!(opacity(r#"{"glass_opacity": 72.5}"#), 72.5);
+        let set = Settings::parse(r#"{"glass_opacity": 72.5}"#).unwrap();
+        assert!(set.is_set("glass_opacity"));
+        assert!(!Settings::default().is_set("glass_opacity"));
+        assert!(Settings::unknown_keys(r#"{"glass_opacity": 72.5}"#).is_empty());
+        assert!(Settings::parse(SETTINGS_TEMPLATE).unwrap() == Settings::default());
     }
 
     #[test]

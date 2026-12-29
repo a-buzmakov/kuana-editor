@@ -13,7 +13,7 @@ use crate::{
     database::{
         self, ConnectionConfig, DbKind, DbObject, ObjectFile, ObjectKind,
         backend::{FileProblem, Outcome},
-        model::{DbModel, NEEDS_PASSWORD},
+        model::{DbModel, NEEDS_PASSWORD, NEEDS_SSH_PASSWORD},
         oracle, script,
         view::NodeId,
     },
@@ -98,12 +98,12 @@ impl Workspace {
         let config = id.and_then(|id| self.db_model(cx).read(cx).config(&id).cloned());
         let display = window.display(cx).map(|d| d.id());
         let Some(this) = window.window_handle().downcast::<Workspace>() else { return };
-        let on_connect = Box::new(move |config: ConnectionConfig, password: Option<String>, cx: &mut App| {
+        let on_connect = Box::new(move |config: ConnectionConfig, password: Option<String>, ssh_secret: Option<String>, cx: &mut App| {
             // After the dialog's own window is done with this update.
             cx.defer(move |cx| {
                 this.update(cx, |ws, window, cx| {
                     window.activate_window();
-                    ws.connection_entered(config, password, window, cx);
+                    ws.connection_entered(config, password, ssh_secret, window, cx);
                 })
                 .ok();
             });
@@ -123,27 +123,41 @@ impl Workspace {
     }
 
     /// The connection dialog's Connect: save it, then connect.
-    fn connection_entered(&mut self, config: ConnectionConfig, password: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn connection_entered(&mut self, config: ConnectionConfig, password: Option<String>, ssh_secret: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let model = self.db_model(cx);
         let id = config.id.clone();
-        let saved = model.update(cx, |m, cx| m.save(config, password.clone(), cx));
+        let saved = model.update(cx, |m, cx| m.save(config, password.clone(), ssh_secret.clone(), cx));
         self.toast_on_error(saved, "Couldn't save the connection", cx);
         self.show_database_view(window, cx);
-        self.connect_database(id, password, None, window, cx);
+        self.connect_database(id, password, ssh_secret, None, window, cx);
     }
 
-    /// Connects `id`, asking for its password when there's none to use;
-    /// then a run that was waiting for it goes on, in its editor.
-    fn connect_database(&mut self, id: String, password: Option<String>, then: Option<SqlWaiting>, window: &mut Window, cx: &mut Context<Self>) {
-        self.connect_with(id, password, None, then, window, cx);
+    /// Connects `id`, asking for its password or SSH password when there's
+    /// none to use; then a run that was waiting for it goes on, in its editor.
+    fn connect_database(&mut self, id: String, password: Option<String>, ssh_secret: Option<String>, then: Option<SqlWaiting>, window: &mut Window, cx: &mut Context<Self>) {
+        self.connect_with(id, password, ssh_secret, None, None, then, window, cx);
     }
 
-    /// `asked`: the password came from `ask_db_password`, with whether to
-    /// keep it; it's kept once it works, and a wrong one asks again.
-    fn connect_with(&mut self, id: String, password: Option<String>, asked: Option<bool>, then: Option<SqlWaiting>, window: &mut Window, cx: &mut Context<Self>) {
+    /// `asked`: the database password came from `ask_db_password`, with
+    /// whether to keep it; `ssh_asked`: the SSH password came from
+    /// `ask_ssh_password`, with whether to keep it. Each is kept once it
+    /// works, and a wrong one asks again.
+    #[allow(clippy::too_many_arguments)]
+    fn connect_with(
+        &mut self,
+        id: String,
+        password: Option<String>,
+        ssh_secret: Option<String>,
+        asked: Option<bool>,
+        ssh_asked: Option<bool>,
+        then: Option<SqlWaiting>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let model = self.db_model(cx);
         let typed = password.clone();
-        let task = model.update(cx, |m, cx| m.connect(&id, password, cx));
+        let typed_ssh = ssh_secret.clone();
+        let task = model.update(cx, |m, cx| m.connect(&id, password, ssh_secret, cx));
         cx.spawn_in(window, async move |ws, cx| {
             let result = task.await;
             ws.update_in(cx, |ws, window, cx| match result {
@@ -152,15 +166,28 @@ impl Workspace {
                         let kept = ws.db_model(cx).update(cx, |m, cx| m.keep_password(&id, save.then_some(password.as_str()), cx));
                         ws.toast_on_error(kept, "Couldn't save the password", cx);
                     }
+                    if let (Some(save), Some(secret)) = (ssh_asked, typed_ssh) {
+                        let kept = ws.db_model(cx).update(cx, |m, cx| m.keep_ssh_secret(&id, save.then_some(secret.as_str()), cx));
+                        ws.toast_on_error(kept, "Couldn't save the SSH password", cx);
+                    }
                     ws.database.update(cx, |v, cx| v.expand_connection(&id, cx));
                     if let Some((editor, scope)) = then.and_then(|w| Some((w.editor.upgrade()?, w.scope))) {
                         window.focus(&editor.focus_handle(cx), cx);
                         ws.run_sql(editor, scope, window, cx);
                     }
                 }
-                Err(err) if err == NEEDS_PASSWORD => ws.ask_db_password(id, then, None, window, cx),
+                Err(err) if err == NEEDS_PASSWORD => ws.ask_db_password(id, typed_ssh.clone(), ssh_asked, then, None, window, cx),
+                Err(err) if err == NEEDS_SSH_PASSWORD => ws.ask_ssh_password(id, typed.clone(), asked, then, None, window, cx),
                 Err(err) if err == "Cancelled" => {}
-                Err(err) if asked.is_some() => ws.ask_db_password(id, then, Some(err), window, cx),
+                Err(err) if is_ssh_error(&err) => {
+                    if ssh_asked.is_some() && is_ssh_auth_error(&err) {
+                        ws.ask_ssh_password(id, typed.clone(), asked, then, Some(err), window, cx);
+                    } else {
+                        let name = ws.db_model(cx).read(cx).config(&id).map(|c| c.name.clone()).unwrap_or_default();
+                        ws.toast(ToastKind::Error, format!("Couldn't connect to {name}"), Some(err), cx);
+                    }
+                }
+                Err(err) if asked.is_some() => ws.ask_db_password(id, typed_ssh.clone(), ssh_asked, then, Some(err), window, cx),
                 Err(err) => {
                     let name = ws.db_model(cx).read(cx).config(&id).map(|c| c.name.clone()).unwrap_or_default();
                     ws.toast(ToastKind::Error, format!("Couldn't connect to {name}"), Some(err), cx);
@@ -173,7 +200,17 @@ impl Workspace {
 
     /// Asks for a connection's password (none is saved) in a small dialog,
     /// with Save password, then connects; `error`: why the last one didn't.
-    fn ask_db_password(&mut self, id: String, then: Option<SqlWaiting>, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    #[allow(clippy::too_many_arguments)]
+    fn ask_db_password(
+        &mut self,
+        id: String,
+        ssh_secret: Option<String>,
+        ssh_asked: Option<bool>,
+        then: Option<SqlWaiting>,
+        error: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(config) = self.db_model(cx).read(cx).config(&id).cloned() else { return };
         self.close_modal(window, cx);
         let title = format!("Connect to {}", config.name);
@@ -193,7 +230,46 @@ impl Workspace {
             };
             let save = dialog.read(cx).option_checked();
             ws.close_modal(window, cx);
-            ws.connect_with(id.clone(), Some(password), Some(save), then.borrow_mut().take(), window, cx);
+            ws.connect_with(id.clone(), Some(password), ssh_secret.clone(), Some(save), ssh_asked, then.borrow_mut().take(), window, cx);
+        });
+        self.modals.open(Modal::Input(dialog), subscription);
+        cx.notify();
+    }
+
+    /// Asks for a connection's SSH password in a small dialog, with Save SSH
+    /// password, then connects; `error`: why the last one didn't.
+    #[allow(clippy::too_many_arguments)]
+    fn ask_ssh_password(
+        &mut self,
+        id: String,
+        password: Option<String>,
+        asked: Option<bool>,
+        then: Option<SqlWaiting>,
+        error: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(config) = self.db_model(cx).read(cx).config(&id).cloned() else { return };
+        let Some(ssh) = config.ssh.as_ref() else { return };
+        self.close_modal(window, cx);
+        let title = format!("Connect to {}", config.name);
+        let hint = format!("SSH password for {}@{}", ssh.user, if ssh.port() == 22 { ssh.host.clone() } else { format!("{}:{}", ssh.host, ssh.port()) });
+        let dialog = cx.new(|cx| InputDialog::new(title, Icon::Database, hint, "", None, window, cx).secret(cx).with_option("Save SSH password", true));
+        if let Some(error) = error {
+            dialog.update(cx, |d, cx| d.set_error(error, cx));
+        }
+        let then = std::cell::RefCell::new(then);
+        let subscription = cx.subscribe_in(&dialog, window, move |ws, dialog, event: &InputDialogEvent, window, cx| {
+            let secret = match event {
+                InputDialogEvent::Confirm(text) => text.clone(),
+                InputDialogEvent::Dismissed => {
+                    ws.close_modal(window, cx);
+                    return;
+                }
+            };
+            let save = dialog.read(cx).option_checked();
+            ws.close_modal(window, cx);
+            ws.connect_with(id.clone(), password.clone(), Some(secret), asked, Some(save), then.borrow_mut().take(), window, cx);
         });
         self.modals.open(Modal::Input(dialog), subscription);
         cx.notify();
@@ -202,7 +278,7 @@ impl Workspace {
     pub(super) fn on_database_event(&mut self, event: &DatabaseEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             DatabaseEvent::NewConnection => self.open_connection_dialog(None, window, cx),
-            DatabaseEvent::Connect(id) => self.connect_database(id.clone(), None, None, window, cx),
+            DatabaseEvent::Connect(id) => self.connect_database(id.clone(), None, None, None, window, cx),
             DatabaseEvent::Open { connection, owner, object, body, at } => {
                 self.open_db_object(connection.clone(), owner.clone(), object.clone(), *body, at.clone(), window, cx)
             }
@@ -560,12 +636,13 @@ impl Workspace {
         }
         let Some(session) = model.read(cx).session(&id) else {
             // Connect first, then run.
-            let task = model.update(cx, |m, cx| m.connect(&id, None, cx));
+            let task = model.update(cx, |m, cx| m.connect(&id, None, None, cx));
             cx.spawn_in(window, async move |ws, cx| {
                 let result = task.await;
                 ws.update_in(cx, |ws, window, cx| match result {
                     Ok(()) => ws.run_sql(editor, scope, window, cx),
-                    Err(err) if err == NEEDS_PASSWORD => ws.ask_db_password(id, Some(SqlWaiting { editor: editor.downgrade(), scope }), None, window, cx),
+                    Err(err) if err == NEEDS_PASSWORD => ws.ask_db_password(id, None, None, Some(SqlWaiting { editor: editor.downgrade(), scope }), None, window, cx),
+                    Err(err) if err == NEEDS_SSH_PASSWORD => ws.ask_ssh_password(id, None, None, Some(SqlWaiting { editor: editor.downgrade(), scope }), None, window, cx),
                     Err(err) => ws.toast(ToastKind::Error, "Couldn't connect", Some(err), cx),
                 })
                 .ok();
@@ -685,7 +762,7 @@ impl Workspace {
                     add(MenuEntry::item("Disconnect", Icon::Stop), Some(Rc::new(move |ws, _, cx| ws.db_model(cx).update(cx, |m, cx| m.disconnect(&i, cx)))));
                 } else {
                     let i = id.clone();
-                    add(MenuEntry::item("Connect", Icon::Play), Some(Rc::new(move |ws, window, cx| ws.connect_database(i.clone(), None, None, window, cx))));
+                    add(MenuEntry::item("Connect", Icon::Play), Some(Rc::new(move |ws, window, cx| ws.connect_database(i.clone(), None, None, None, window, cx))));
                     let i = id.clone();
                     add(MenuEntry::item("New SQL Script", Icon::FilePlus), Some(Rc::new(move |ws, window, cx| ws.new_script_for(i.clone(), window, cx))));
                 }
@@ -741,7 +818,7 @@ impl Workspace {
         let answer = window.prompt(
             PromptLevel::Warning,
             &format!("Delete the connection “{name}”?"),
-            Some("Its saved password is removed from the keychain. Nothing in the database changes."),
+            Some("Its saved passwords and SSH secrets are removed from the keychain. Nothing in the database changes."),
             &["Delete", "Cancel"],
             cx,
         );
@@ -835,7 +912,7 @@ impl Workspace {
                     ws.sync_sql_gutters(cx);
                 }
                 if !ws.db_model(cx).read(cx).is_connected(&id) {
-                    ws.connect_database(id.clone(), None, None, window, cx);
+                    ws.connect_database(id.clone(), None, None, None, window, cx);
                 }
                 cx.notify();
             }))));
@@ -846,6 +923,24 @@ impl Workspace {
         actions.push(Some(MenuAction::Call(Rc::new(|ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| ws.open_connection_dialog(None, window, cx)))));
         self.show_context_menu(entries, actions, position, None, window, cx);
     }
+}
+
+/// Whether a connection error came from opening or authenticating the SSH
+/// tunnel (so it must not be mistaken for a wrong database password).
+fn is_ssh_error(err: &str) -> bool {
+    err.starts_with("SSH tunnel")
+}
+
+/// Whether an SSH tunnel error looks like bad credentials, worth asking for
+/// the SSH password again.
+fn is_ssh_auth_error(err: &str) -> bool {
+    if !is_ssh_error(err) {
+        return false;
+    }
+    let lower = err.to_lowercase();
+    ["permission denied", "authentication failed", "too many authentication failures", "passphrase", "password"]
+        .iter()
+        .any(|word| lower.contains(word))
 }
 
 /// Whether ⌘↩ in this editor runs SQL.
@@ -896,5 +991,20 @@ fn word_at(text: &str, offset: usize) -> Range<usize> {
     match text[offset..].chars().next() {
         Some(c) if c != '\n' => offset..offset + c.len_utf8(),
         _ => offset..offset,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_ssh_auth_error, is_ssh_error};
+
+    #[test]
+    fn ssh_errors_are_not_taken_for_database_password_errors() {
+        let denied = "SSH tunnel failed (exit status: 255): me@jump: Permission denied (publickey,password).";
+        assert!(is_ssh_error(denied) && is_ssh_auth_error(denied));
+        let timed_out = "SSH tunnel timed out";
+        assert!(is_ssh_error(timed_out) && !is_ssh_auth_error(timed_out));
+        let unauthorized = "FATAL: password authentication failed for user \"me\"";
+        assert!(!is_ssh_error(unauthorized) && !is_ssh_auth_error(unauthorized));
     }
 }

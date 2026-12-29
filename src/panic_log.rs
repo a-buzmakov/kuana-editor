@@ -265,7 +265,7 @@ mod tests {
     #[test]
     fn the_issue_link_fills_the_form_without_the_home_folder() {
         let url = Report::parse(LOG).issue_url("/Users/someone");
-        assert!(url.starts_with("https://github.com/berkayakin/kuana-editor/issues/new?template=bug_report.yml&title=Crash%3A+index+out+of+bounds"), "{url}");
+        assert!(url.starts_with("https://github.com/a-buzmakov/kuana-editor/issues/new?template=bug_report.yml&title=Crash%3A+index+out+of+bounds"), "{url}");
         let decoded: String = url::form_urlencoded::parse(url.split_once('?').unwrap().1.as_bytes())
             .map(|(k, v)| format!("{k}={v}\n"))
             .collect();

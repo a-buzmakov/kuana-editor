@@ -21,9 +21,13 @@ pub fn connect(config: &ConnectionConfig, password: &str) -> Result<Connected, S
     // two in its dependencies, so none is picked for it).
     let _ = rustls::crypto::ring::default_provider().install_default();
     let database = config.database.trim();
+    let original_host = config.host.trim();
+    let host = config.connect_host.as_deref().unwrap_or(original_host);
+    let port = config.connect_port.unwrap_or(if config.port == 0 { 3306 } else { config.port });
     let base = OptsBuilder::new()
-        .ip_or_hostname(Some(config.host.trim()))
-        .tcp_port(if config.port == 0 { 3306 } else { config.port })
+        .ip_or_hostname(Some(host))
+        .tcp_port(port)
+        .tls_server_name(Some(original_host))
         .user(Some(config.user.trim()))
         .pass(Some(password))
         .db_name((!database.is_empty()).then_some(database))
@@ -319,6 +323,16 @@ mod tests {
         });
         let sql = "select a\n  frm t";
         assert_eq!(error_offset(sql, &err), Some(11));
+    }
+
+    /// Through an SSH tunnel TCP goes to 127.0.0.1, while TLS has to keep
+    /// verifying (and send SNI for) the database's own host name.
+    #[test]
+    fn tls_server_name_is_kept_apart_from_the_tcp_host() {
+        let opts = Opts::from(OptsBuilder::new().ip_or_hostname(Some("127.0.0.1")).tcp_port(40000).tls_server_name(Some("db.internal")));
+        assert_eq!(opts.get_ip_or_hostname(), "127.0.0.1");
+        assert_eq!(opts.get_tcp_port(), 40000);
+        assert_eq!(opts.get_tls_server_name(), Some("db.internal"));
     }
 
     /// Against a real server: `KUANA_MYSQL_TEST=user:password@host:port/database

@@ -44,9 +44,29 @@ on Windows. On Linux it uses the kernel keyring, which forgets it on restart. Wi
 Kuana asks for the password in a small prompt each time you connect (it has its own Save password). PostgreSQL and MySQL connections may have an
 empty password, for servers that trust the user.
 
+PostgreSQL, MySQL / MariaDB and Oracle connections can also tick **Tunnel through SSH** (SQLite
+can't). With it ticked, fill in **SSH host**, **SSH port** (22 by default) and **SSH user**, then
+pick **Password** or **Private key** (the key file path, with `~` expanded; a passphrase is
+optional), and tick **Save SSH password** or **Save passphrase** if you want it remembered.
+
+The database **Host** and **Port** above are the database's address as seen from the SSH host: use
+`127.0.0.1` and the database's port when the database runs on the SSH server. Kuana starts a local
+port forward with the system `ssh` (`ssh` on PATH; set `KUANA_SSH` to use another binary), then the
+driver connects through it. **Test Connection** goes through the tunnel too. The tunnel is cleaned
+up on disconnect or failure; there's no ControlMaster, so nothing outlives the connection.
+
+The SSH password or passphrase goes to `ssh` through askpass, never in its arguments or a file.
+Saved ones are kept in the system keychain under the service **Kuana Database SSH**, apart from
+database passwords; unticked, Kuana asks for the SSH password each time (for a key, the passphrase
+is taken from the connection dialog). New SSH host keys are accepted on first connection
+(`StrictHostKeyChecking=accept-new`).
+
+Oracle through a tunnel needs **Host** and **Port** mode (a service name or SID): a custom connect
+string is rejected because it would bypass the tunnel's endpoint.
+
 **Test Connection** connects once and shows the server and its version. **Connect** saves the
 connection and connects. Connections are kept in `~/.config/kuana/database/connections.json`,
-without passwords. Right-click a connection to **Connect** or **Disconnect**, **Refresh**, open a
+without passwords or SSH secrets. Right-click a connection to **Connect** or **Disconnect**, **Refresh**, open a
 **New SQL Script**, **Edit Connection…** or **Delete Connection…**.
 
 ## Browsing
@@ -123,7 +143,8 @@ Results show in the **Database** panel at the bottom:
 
 - Each query gets a **Result** tab: a grid with up to 1000 rows that scrolls both ways. NULLs show as
   `(null)`. A longer result is cut there, and the server stops sending the rest. Click a cell and
-  press ⌘C / Ctrl+C to copy it; the copy button copies every row as tab-separated text.
+  press ⌘C / Ctrl+C to copy it; the copy button copies every row as tab-separated text. The eye
+  button in the panel header hides columns that are NULL in every row; click it again to show them.
 - **Output** lists every statement with what it did and how long it took, and what the server said
   meanwhile: Oracle's `DBMS_OUTPUT` (always on), PostgreSQL's notices (`RAISE NOTICE`), MySQL's
   warnings. Click a row to select its statement in the editor.

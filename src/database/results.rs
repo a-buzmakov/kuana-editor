@@ -366,6 +366,7 @@ impl Render for QueryResults {
         let theme = Theme::get(cx).clone();
         let running = self.entries.iter().any(|e| e.done.is_none());
         let has_grid = self.table().is_some();
+        let hiding_nulls = self.table().is_some_and(|table| table.read(cx).hiding_null_columns());
         let shown_result = match self.tab {
             Tab::Result(id) => Some((id, self.is_pinned(id))),
             Tab::Output => None,
@@ -378,6 +379,23 @@ impl Render for QueryResults {
             .child(self.render_tabs(cx))
             .child(div().flex_1())
             .when(running, |el| el.child(div().flex_shrink_0().text_size(px(12.)).text_color(theme.text_dim).child("Running…")))
+            .when(has_grid, |el| {
+                el.child(
+                    crate::ui::icon_button(
+                        "db-hide-nulls",
+                        if hiding_nulls { Icon::EyeOff } else { Icon::Eye },
+                        if hiding_nulls { theme.accent } else { theme.text_dim }.into(),
+                        cx,
+                    )
+                    .tooltip(move |_, cx| tooltip_view(if hiding_nulls { "Show All Columns" } else { "Hide NULL Columns" }, cx))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(table) = this.table().cloned() {
+                            table.update(cx, |table, cx| table.toggle_null_columns(cx));
+                        }
+                        cx.notify();
+                    })),
+                )
+            })
             .when_some(shown_result, |el, (id, pinned)| {
                 el.child(
                     crate::ui::icon_button("db-pin", Icon::Pin, if pinned { theme.accent } else { theme.text_dim }.into(), cx)
@@ -474,6 +492,29 @@ mod tests {
             assert!(r.tab == Tab::Result(first));
             r.close_results(None, false, cx);
             assert!(r.tab == Tab::Output && r.results.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn null_column_toggle_is_per_result(cx: &mut gpui::TestAppContext) {
+        let results = cx.new(QueryResults::new);
+        results.update(cx, |r, cx| {
+            let conn = || ("c".to_string(), "conn".to_string());
+            r.start(conn(), vec!["select 1".into(), "select 2".into()], cx);
+            r.finish(0, rows(), cx);
+            r.finish(1, rows(), cx);
+            let first = r.results[0].id;
+            r.toggle_pin(first, cx);
+            r.results[0].table.update(cx, |table, cx| table.toggle_null_columns(cx));
+            assert!(r.results[0].table.read(cx).hiding_null_columns());
+            assert!(!r.results[1].table.read(cx).hiding_null_columns());
+
+            // The pinned result keeps its toggle; the new run's result starts off.
+            r.start(conn(), vec!["select 3".into()], cx);
+            r.finish(0, rows(), cx);
+            assert_eq!(r.results[0].id, first);
+            assert!(r.results[0].table.read(cx).hiding_null_columns());
+            assert!(!r.results[1].table.read(cx).hiding_null_columns());
         });
     }
 }
