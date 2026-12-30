@@ -1,10 +1,12 @@
-# Tests and lints every push and pull request. Releases are release.yml's job.
+# Tests and lints every push and pull request, except pushes to main:
+# release.yml runs the tests for main (and publishes the release), so the two
+# workflows don't queue duplicate macOS jobs.
 
 name: CI
 
 on:
   push:
-    branches: ["**"]
+    branches-ignore: ["main"]
   pull_request:
 
 permissions:

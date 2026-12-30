@@ -31,8 +31,8 @@ secret. For this fork the matching public key is in `src/updater.rs`; the secret
 `a-buzmakov/kuana-editor` (keep a backup of the generated key pair, e.g. the secret key at
 `~/.minisign/kuana-release.key`). Tags with a hyphen (`v0.3.0-beta.1`) become pre-releases, which
 the updater skips; rolling `main-*` releases and non-hyphen tags are marked latest.
-Before anything is published, the workflow runs the release commit's tests on all three platforms
-(while the builds are made), and the [smoke test](../.github/workflows/smoke.yml) starts each
+Before anything is published, the workflow runs the release commit's tests on Linux and Windows
+(while the builds are made; macOS is covered by its build and smoke test), and the [smoke test](../.github/workflows/smoke.yml) starts each
 platform's build and drives it through its main areas (`scripts/smoke.autopilot`), Linux under
 Xvfb with software Vulkan; no Actions artifacts are uploaded (its screenshots and logs stay on
 the runner). Besides opening the pickers,

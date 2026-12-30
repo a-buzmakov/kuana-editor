@@ -113,13 +113,16 @@ jobs:
           echo "rolling=$rolling" >> "$GITHUB_OUTPUT"
 
   # The release commit's tests, as ci.yml runs them, while the builds are made:
-  # `publish` waits for them, so a tag on a commit that fails them stays a draft.
+  # `publish` waits for them, so a commit that fails them stays a draft. macOS
+  # is covered by its build and smoke job rather than a duplicate test job.
   test:
     needs: create
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-latest]
+        # macOS is tested by its build + smoke job; keeping its test job out
+        # avoids two macOS runners competing for the same queue slot.
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
