@@ -21,7 +21,15 @@ fn git(dir: &Path, args: &[&str]) {
 fn repo_workspace(cx: &mut TestAppContext, project: &TempProject) -> Ws {
     harness::init(cx);
     crate::git_store::NO_GIT.with(|off| off.set(false));
-    for args in [&["init", "-q", "-b", "main"][..], &["config", "user.email", "t@example.com"], &["config", "user.name", "T"], &["add", "."], &["commit", "-qm", "first"]] {
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.email", "t@example.com"],
+        &["config", "user.name", "T"],
+        // Tests write LF and expect LF; Windows runners default to autocrlf.
+        &["config", "core.autocrlf", "false"],
+        &["add", "."],
+        &["commit", "-qm", "first"],
+    ] {
         git(&project.dir, args);
     }
     let ws = harness::workspace(cx);
