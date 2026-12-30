@@ -34,7 +34,8 @@ the updater skips; rolling `main-*` releases and non-hyphen tags are marked late
 Before anything is published, the workflow runs the release commit's tests on all three platforms
 (while the builds are made), and the [smoke test](../.github/workflows/smoke.yml) starts each
 platform's build and drives it through its main areas (`scripts/smoke.autopilot`), Linux under
-Xvfb with software Vulkan; its screenshots are the run's artifacts. Besides opening the pickers,
+Xvfb with software Vulkan; no Actions artifacts are uploaded (its screenshots and logs stay on
+the runner). Besides opening the pickers,
 panels and a terminal, it types into a file, saves, closes and reopens it and saves again, and
 [`scripts/smoke.sh`](../scripts/smoke.sh) checks the file on disk (with auto-save off, so it's
 Save that wrote it). If the tests or the smoke test fail, the release stays a draft, `latest.json`

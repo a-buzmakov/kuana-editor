@@ -1,12 +1,11 @@
 # Reviews every pull request when it opens and on every push, and answers its author's comments.
 #
 #   gate    decides what to do (no secrets): review, reply, or a note for very large changes
-#   review  gathers the pull request into .review/ and has Claude read it, with read-only tools
-#           and a read-only token, returning the review as JSON (.github/claude/pr-review.md)
-#   post    checks that JSON and posts it: a review with line comments, replies, a label
+#   review  gathers the pull request into .review/ and has Claude read it, with read-only tools,
+#           then posts the JSON it returned (no Actions artifacts: the job must run sequentially
+#           instead of passing a file to a separate post job)
 #
-# The job that holds the Anthropic key can't write to GitHub, and the job that writes has no
-# model and no pull request code: it runs .github/scripts/pr_review.py from the base branch.
+# The post step runs .github/scripts/pr_review.py from the base branch.
 # Nothing ever approves or merges; a maintainer does. Pull requests from forks are reviewed
 # too: pull_request_target runs this file as the base branch has it, and the pull request's
 # code is only read, never built or run (CI does that, in ci.yml, without secrets).
@@ -80,8 +79,8 @@ jobs:
       cancel-in-progress: ${{ matrix.job.mode == 'review' }}
     permissions:
       contents: read
-      pull-requests: read
-      issues: read
+      pull-requests: write
+      issues: write
       checks: read
     steps:
       # The base branch at the root: this workflow's scripts and instructions, and the code to
@@ -115,7 +114,7 @@ jobs:
         uses: anthropics/claude-code-action@v1
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
-          # Read-only (this job's permissions): the action posts nothing, the post job does.
+          # The job's token can post the result; the model's tools stay read-only (below).
           github_token: ${{ github.token }}
           # Contributors from forks have no write access; this job can only read.
           allow_fork_prs: "true"
@@ -141,41 +140,8 @@ jobs:
           printf '%s' "$RESULT" > .review/result.json
           echo "Result: $(wc -c < .review/result.json) bytes"
 
-      - uses: actions/upload-artifact@v7
-        with:
-          name: review-${{ matrix.job.pr }}-${{ matrix.job.mode }}
-          path: .review/result.json
-          retention-days: 7
-
-  post:
-    name: Post #${{ matrix.job.pr }} (${{ matrix.job.mode }})
-    needs: [gate, review]
-    if: ${{ !cancelled() && needs.gate.outputs.count != '0' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    strategy:
-      fail-fast: false
-      matrix:
-        job: ${{ fromJSON(needs.gate.outputs.jobs) }}
-    concurrency:
-      group: claude-pr-post-${{ matrix.job.pr }}
-      cancel-in-progress: false
-    permissions:
-      contents: read
-      pull-requests: write
-      issues: write
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-      - id: download
-        uses: actions/download-artifact@v8
-        continue-on-error: true # the review was cancelled by a newer push, or failed
-        with:
-          name: review-${{ matrix.job.pr }}-${{ matrix.job.mode }}
-          path: .review
-      - if: steps.download.outcome == 'success'
+      - name: Post the result
+        if: ${{ !cancelled() && (matrix.job.mode == 'too-large' || steps.claude.outcome == 'success') }}
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ matrix.job.pr }}

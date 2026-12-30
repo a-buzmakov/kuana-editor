@@ -258,13 +258,6 @@ jobs:
           scripts/notarize.sh "dist/Kuana-$VERSION-macos.dmg"
           xcrun stapler staple "dist/Kuana-$VERSION-macos.dmg"
       - run: gh release upload "$TAG" dist/* --clobber
-      # For the smoke test, which can't read a draft's assets (that takes a
-      # write token) and so gets the archive as an artifact of this run.
-      - uses: actions/upload-artifact@v4
-        with:
-          name: build-macos
-          path: dist/Kuana-*-macos.zip
-          retention-days: 1
 
   windows:
     needs: create
@@ -319,11 +312,6 @@ jobs:
             "/DSource=..\target\${{ matrix.target }}\dist" scripts\kuana.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - run: gh release upload "$TAG" dist/* --clobber
-      - uses: actions/upload-artifact@v4
-        with:
-          name: build-windows-${{ matrix.arch }}
-          path: dist/kuana-*-windows-${{ matrix.arch }}.zip
-          retention-days: 1
 
   linux:
     needs: create
@@ -363,11 +351,6 @@ jobs:
           cp assets/fonts/JetBrainsMono-OFL.txt pkg/
           tar -czf "dist/kuana-$VERSION-linux-${{ matrix.arch }}.tar.gz" -C pkg .
       - run: gh release upload "$TAG" dist/* --clobber
-      - uses: actions/upload-artifact@v4
-        with:
-          name: build-linux-${{ matrix.arch }}
-          path: dist/kuana-*-linux-${{ matrix.arch }}.tar.gz
-          retention-days: 1
 
   # Remote development's server for Linux machines Kuana connects to: static
   # (musl), so it runs on any distribution without GPUI's libraries.
@@ -399,7 +382,8 @@ jobs:
       - run: gh release upload "$TAG" dist/* --clobber
 
   # Starts each build and drives it through its main areas before anything is
-  # published; see smoke.yml. A platform whose build failed is skipped there.
+  # published; see smoke.yml. No Actions artifacts are produced anywhere: build
+  # files live only on the draft release and in this run's release.
   smoke:
     needs: [create, macos, windows, linux]
     if: ${{ !cancelled() && needs.create.result == 'success' }}
@@ -407,7 +391,6 @@ jobs:
     with:
       tag: ${{ needs.create.outputs.tag }}
       ref: ${{ github.sha }}
-      artifacts: true
 
   publish:
     needs: [create, test, macos, windows, linux, server, smoke]

@@ -1,10 +1,10 @@
 # Starts each platform's release build and drives it through scripts/smoke.autopilot
 # (scripts/smoke.sh): catches a build that doesn't start, draw or get through the main areas,
-# which unit tests can't. release.yml runs it on a release's builds before publishing them
-# (`artifacts`: the archives come from that run's `build-*` artifacts, since the release is
-# still a draft, and a platform whose build failed is skipped); run it by hand for any
-# published tag from Actions → Smoke test → Run workflow. The screenshots are uploaded to
-# look at. Tags from before 0.1.16 can't be tested: their builds have no autopilot.
+# which unit tests can't. release.yml runs it on a release's draft assets before publishing
+# them; a platform whose build failed is skipped. Run it by hand for any published tag from
+# Actions → Smoke test → Run workflow. Failure logs and screenshots stay on the runner; no
+# Actions artifacts are created. Tags from before 0.1.16 can't be tested: their builds have no
+# autopilot.
 #
 # The machines have no GPU: Linux draws with Mesa's software Vulkan (lavapipe) under Xvfb (X11
 # only), Windows with WARP, so this is about starting and working, not speed.
@@ -22,10 +22,6 @@ on:
         type: string
         required: false
         default: ""
-      artifacts:
-        description: Test the calling run's build-* artifacts instead of the release's assets
-        type: boolean
-        default: false
   workflow_dispatch:
     inputs:
       tag:
@@ -33,10 +29,9 @@ on:
         required: false
 
 permissions:
-  contents: read
+  contents: write
 
 env:
-  GH_TOKEN: ${{ github.token }}
   TAG: ${{ inputs.tag }}
 
 jobs:
@@ -46,27 +41,21 @@ jobs:
       matrix:
         include:
           - os: macos-15
-            artifact: build-macos
             asset: "Kuana-*-macos.zip"
             binary: Kuana.app/Contents/MacOS/kuana
           - os: windows-latest
-            artifact: build-windows-x86_64
             asset: "kuana-*-windows-x86_64.zip"
             binary: kuana.exe
           - os: ubuntu-22.04
-            artifact: build-linux-x86_64
             asset: "kuana-*-linux-x86_64.tar.gz"
             binary: kuana
           - os: ubuntu-24.04
-            artifact: build-linux-x86_64
             asset: "kuana-*-linux-x86_64.tar.gz"
             binary: kuana
           - os: windows-11-arm
-            artifact: build-windows-aarch64
             asset: "kuana-*-windows-aarch64.zip"
             binary: kuana.exe
           - os: ubuntu-22.04-arm
-            artifact: build-linux-aarch64
             asset: "kuana-*-linux-aarch64.tar.gz"
             binary: kuana
     runs-on: ${{ matrix.os }}
@@ -78,16 +67,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || env.TAG }}
-      # A pattern, not a name: no match (the platform's build failed) isn't an error.
-      - name: Download this run's build
-        if: ${{ inputs.artifacts }}
-        uses: actions/download-artifact@v4
-        with:
-          pattern: ${{ matrix.artifact }}
-          path: build
-          merge-multiple: true
-      - name: Download the released build
-        if: ${{ !inputs.artifacts }}
+          persist-credentials: false
+      - name: Download the build from the release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p build
           gh release download ${TAG:+"$TAG"} --repo "$GITHUB_REPOSITORY" --pattern "${{ matrix.asset }}" --dir build
@@ -121,12 +104,3 @@ jobs:
           else
             scripts/smoke.sh "build/${{ matrix.binary }}" . smoke
           fi
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: smoke-${{ matrix.os }}
-          path: |
-            smoke/*.png
-            smoke/kuana-output.log
-            smoke/config/kuana/logs/
-          if-no-files-found: ignore
